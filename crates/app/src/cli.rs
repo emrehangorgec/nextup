@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::config::{self, Config, Paths, SaveTo};
 use crate::store::{Item, Store, local_zone};
 use crate::sync::{Client, Problem};
+use crate::system::instance::{self, Request};
 
 pub const HELP: &str = "\
 nextup: Google Calendar for your desktop
@@ -218,21 +219,25 @@ fn add(arguments: &[String]) -> Result<ExitCode, String> {
     if event.title.is_empty() {
         return Err("what is the event called? Try: nextup add \"dentist tomorrow at 3\"".into());
     }
-    let when = if event.all_day {
-        event.start.format("%Y-%m-%d").to_string()
-    } else {
-        format!(
+    let day = |at: chrono::NaiveDateTime| at.format("%Y-%m-%d").to_string();
+    let last = event.end - Duration::days(1);
+    let when = match (event.all_day, last > event.start) {
+        (true, true) => format!("{}..{}", day(event.start), day(last)),
+        (true, false) => day(event.start),
+        _ => format!(
             "{} {}-{}",
-            event.start.format("%Y-%m-%d"),
+            day(event.start),
             event.start.format("%H:%M"),
             event.end.format("%H:%M")
-        )
+        ),
     };
     println!("{when}  {}", event.title);
     match to.unwrap_or_else(|| config.save_to()) {
         SaveTo::Google => browse(&google::create_url(&event, zone))?,
         SaveTo::Local => {
-            Store::open(paths, &config, zone).add_local(&event).map_err(|e| e.to_string())?;
+            let mut store = Store::open(paths, &config, zone);
+            store.add_local(&event).map_err(|e| e.to_string())?;
+            instance::ask(&store.paths, Request::Reload);
         }
     }
     Ok(ExitCode::SUCCESS)

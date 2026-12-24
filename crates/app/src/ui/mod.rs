@@ -37,6 +37,7 @@ enum Wish {
     QuickAdd,
     Join,
     Sync,
+    Reload,
     Quit,
 }
 
@@ -373,10 +374,11 @@ impl App {
         shortcut.set(&self.config.shortcut);
         self.shortcut = Some(shortcut);
 
-        let (show, quick) = (ask(Wish::Show), ask(Wish::QuickAdd));
+        let (show, quick, reload) = (ask(Wish::Show), ask(Wish::QuickAdd), ask(Wish::Reload));
         let _ = instance::listen(&self.store.paths, move |request| match request {
             instance::Request::Show => show(),
             instance::Request::QuickAdd => quick(),
+            instance::Request::Reload => reload(),
         });
         if self.hidden {
             if self.tray.is_some() {
@@ -416,6 +418,7 @@ impl App {
                     }
                 }
                 Wish::Sync => self.sync_now(),
+                Wish::Reload => self.store.load_local(),
                 Wish::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);

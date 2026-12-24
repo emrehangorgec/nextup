@@ -1,8 +1,8 @@
 //! One nextup at a time. A second start brings the first one's window to the front.
 //!
 //! The running copy listens on a loopback port and writes the port and a random word to
-//! a file only the user can read. Whoever knows the word may ask for the window, and
-//! that is all that can be asked.
+//! a file only the user can read. Whoever knows the word may ask for the window or for a
+//! fresh look at the calendar, and that is all that can be asked.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
@@ -14,6 +14,8 @@ use crate::config::{Paths, write_private};
 pub enum Request {
     Show,
     QuickAdd,
+    /// The calendar on this computer was changed from the command line.
+    Reload,
 }
 
 impl Request {
@@ -21,6 +23,7 @@ impl Request {
         match self {
             Request::Show => "show",
             Request::QuickAdd => "quick",
+            Request::Reload => "reload",
         }
     }
 }
@@ -71,8 +74,9 @@ fn answer(mut stream: TcpStream, secret: &str) -> Option<Request> {
     if word != secret {
         return None;
     }
-    let request =
-        [Request::Show, Request::QuickAdd].into_iter().find(|known| known.word() == request)?;
+    let request = [Request::Show, Request::QuickAdd, Request::Reload]
+        .into_iter()
+        .find(|known| known.word() == request)?;
     writeln!(stream, "nextup").ok()?;
     Some(request)
 }

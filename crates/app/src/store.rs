@@ -72,7 +72,7 @@ impl Store {
         self.load_local();
     }
 
-    fn load_local(&mut self) {
+    pub fn load_local(&mut self) {
         if let Ok(file) = self.read_local()
             && let Ok(calendar) = Calendar::parse(file.as_bytes(), self.zone)
         {
