@@ -273,3 +273,26 @@ fn places_without_the_sign() {
         ],
     );
 }
+
+#[test]
+fn several_days() {
+    check(
+        Lang::En,
+        &[
+            ("trip 24-27 july", "Trip | Sat 24.07.27..27.07.27"),
+            ("july 24-27 trip", "Trip | Sat 24.07.27..27.07.27"),
+            ("trip 24 - 27 july 2028", "Trip | Mon 24.07.28..27.07.28"),
+            ("trip july 28 to august 3", "Trip | Wed 28.07.27..03.08.27"),
+            ("ski 30 dec - 2 jan", "Ski | Wed 30.12.26..02.01.27"),
+            ("call 9-10 dec 25", "Call | Fri 25.12.26 09:00-10:00"),
+            ("25 december 9-10 call", "Call | Fri 25.12.26 09:00-10:00"),
+        ],
+    );
+    check(
+        Lang::Tr,
+        &[
+            ("24-27 temmuz tatil", "Tatil | Sat 24.07.27..27.07.27"),
+            ("tatil 28 temmuz - 3 ağustos", "Tatil | Wed 28.07.27..03.08.27"),
+        ],
+    );
+}

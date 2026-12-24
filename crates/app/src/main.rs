@@ -58,11 +58,16 @@ fn window(arguments: &[String]) -> Result<(), String> {
         demo::fill(&mut store, &mut config, now.unwrap_or_else(|| demo::now(&zone)), lang);
     }
 
+    if hidden {
+        system::tray::wait_for_panel();
+    }
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png"))
+        .unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("nextup")
             .with_app_id("nextup")
-            .with_icon(system::tray::window_icon())
+            .with_icon(icon)
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([360.0, 420.0])
             .with_visible(!hidden),

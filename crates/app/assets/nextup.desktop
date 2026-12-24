@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=nextup
+GenericName=Calendar
+GenericName[tr]=Takvim
+Comment=Google Calendar for your desktop
+Comment[tr]=Masaüstün için Google Takvim
+Exec=nextup
+Icon=nextup
+Terminal=false
+Categories=Office;Calendar;
+Keywords=calendar;agenda;meeting;schedule;takvim;ajanda;toplantı;
+StartupWMClass=nextup
+Actions=quick;
+
+[Desktop Action quick]
+Name=New event
+Name[tr]=Yeni etkinlik
+Exec=nextup quick

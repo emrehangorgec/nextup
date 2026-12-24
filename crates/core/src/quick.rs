@@ -721,6 +721,12 @@ fn dates(
         return lead + skip + 1 + more;
     }
 
+    if let Some((start, days, count)) = date_range(tokens, at + lead, today) {
+        found.date = Some(start);
+        found.length = Some(Duration::days(days));
+        return lead + count;
+    }
+
     // "25 aralık 2026", "dec 25", "25th of december"
     let year_at = |index: usize| {
         number(word(tokens, index)).filter(|y| (2000..2200).contains(y)).map(|y| y as i32)
@@ -755,6 +761,49 @@ fn dates(
         return lead + 1;
     }
     0
+}
+
+/// "24-27 july", "july 24-27", "28 temmuz - 3 ağustos". Returns the first day, how many
+/// days and how many words.
+fn date_range(tokens: &[Token], at: usize, today: NaiveDate) -> Option<(NaiveDate, i64, usize)> {
+    let day = |i: usize| ordinal(word(tokens, i)).filter(|d| (1..=31).contains(d));
+    let month = |i: usize| month(word(tokens, i));
+    let both = |i: usize| {
+        let (a, b) = word(tokens, i).split_once('-')?;
+        Some((ordinal(a)?, ordinal(b)?)).filter(|(a, b)| a < b && *b <= 31)
+    };
+    let dash = |i: usize| word(tokens, i) == "-";
+    let joined = |i: usize| dash(i) || matches!(word(tokens, i), "to" | "until" | "till");
+
+    // First and last day, each with its month, and the number of words.
+    let ((from, from_month), (to, to_month), count) =
+        if let (Some((a, b)), Some(m), None) = (both(at), month(at + 1), day(at + 2)) {
+            // "9-10 dec 25" is an hour on the 25th, which is why nothing may follow.
+            ((a, m), (b, m), 2)
+        } else if let (Some(m), Some((a, b))) = (month(at), both(at + 1)) {
+            ((a, m), (b, m), 2)
+        } else if let (Some(a), true, Some(b), Some(m)) =
+            (day(at), dash(at + 1), day(at + 2), month(at + 3))
+        {
+            ((a, m), (b, m), 4)
+        } else if let (Some(a), Some(m), true, Some(b), Some(n)) =
+            (day(at), month(at + 1), joined(at + 2), day(at + 3), month(at + 4))
+        {
+            ((a, m), (b, n), 5)
+        } else if let (Some(m), Some(a), true, Some(n), Some(b)) =
+            (month(at), day(at + 1), joined(at + 2), month(at + 3), day(at + 4))
+        {
+            ((a, m), (b, n), 5)
+        } else {
+            return None;
+        };
+    let year =
+        number(word(tokens, at + count)).filter(|y| (2000..2200).contains(y)).map(|y| y as i32);
+    let start = future_date(today, year, from_month, from)?;
+    let end = future_date(start, None, to_month, to)?;
+    let days = (end - start).num_days() + 1;
+    // Half a year is more likely a misreading than a holiday.
+    (days <= 180).then_some((start, days, count + usize::from(year.is_some())))
 }
 
 /// Without a year, the next time that date comes around.

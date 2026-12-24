@@ -375,7 +375,8 @@ fn leave_demo(app: &mut App, ctx: &egui::Context) {
     app.settings.open = false;
     app.selected = None;
     app.config_changed(ctx);
-    if !app.started_outside() {
-        app.start_outside(ctx);
+    if app.shortcut.is_none() {
+        // Started with `--demo`, which leaves the tray and the rest out.
+        app.start(ctx);
     }
 }

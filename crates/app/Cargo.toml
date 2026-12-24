@@ -52,3 +52,21 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder"] }
+
+[package.metadata.deb]
+name = "nextup"
+maintainer = "emrehangorgec"
+section = "utils"
+depends = "$auto, libgl1, libegl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0"
+extended-description = "Google Calendar for your desktop, with the next event next to the clock."
+assets = [
+    ["target/release/nextup", "usr/bin/", "755"],
+    ["assets/nextup.desktop", "usr/share/applications/", "644"],
+    ["assets/icon-256.png", "usr/share/icons/hicolor/256x256/apps/nextup.png", "644"],
+    ["assets/icon.svg", "usr/share/icons/hicolor/scalable/apps/nextup.svg", "644"],
+    ["../../LICENSE", "usr/share/doc/nextup/copyright", "644"],
+]

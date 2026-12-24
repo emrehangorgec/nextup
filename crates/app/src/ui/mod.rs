@@ -86,6 +86,7 @@ pub struct App {
     tray: Option<Tray>,
     shortcut: Option<Shortcut>,
     started: bool,
+    /// Started with `--hidden`.
     hidden: bool,
     quitting: bool,
     #[cfg(target_os = "linux")]
@@ -388,17 +389,11 @@ impl App {
         }
     }
 
-    /// The tray and the rest are skipped when started with `--demo`.
-    fn started_outside(&self) -> bool {
-        self.shortcut.is_some()
-    }
-
-    fn start_outside(&mut self, ctx: &egui::Context) {
-        self.start(ctx);
-    }
-
     fn show_window(&mut self, ctx: &egui::Context) {
-        self.hidden = false;
+        #[cfg(target_os = "macos")]
+        if let Some(main_thread) = objc2::MainThreadMarker::new() {
+            objc2_app_kit::NSApplication::sharedApplication(main_thread).unhide(None);
+        }
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -525,7 +520,6 @@ impl App {
         if closing && !self.quitting && self.tray.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             hide_window(ctx);
-            self.hidden = true;
             self.selected = None;
         }
         if focused && !self.was_focused {
@@ -541,6 +535,13 @@ impl App {
         use egui::{Key, Modifiers};
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::N)) {
             self.entry.focus = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q)) {
+            let _ = self.wish.send(Wish::Quit);
+            ctx.request_repaint();
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
             self.settings.open = !self.settings.open;
@@ -688,6 +689,16 @@ impl App {
     }
 }
 
+/// On a Mac the whole app is hidden, as with Command-H. The system then brings it back
+/// when the user picks it in the Dock or in Spotlight.
+#[cfg(target_os = "macos")]
+fn hide_window(_: &egui::Context) {
+    if let Some(main_thread) = objc2::MainThreadMarker::new() {
+        objc2_app_kit::NSApplication::sharedApplication(main_thread).hide(None);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn hide_window(ctx: &egui::Context) {
     // Wayland cannot hide a window, only minimize it.
     ctx.send_viewport_cmd(if crate::wayland() {

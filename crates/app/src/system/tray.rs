@@ -118,6 +118,16 @@ impl Tray {
     }
 }
 
+/// At login the panel may start after nextup does. Gives it some time.
+pub fn wait_for_panel() {
+    for _ in 0..20 {
+        if available() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 /// A tray icon that nobody displays would take the window with it when it hides.
 #[cfg(target_os = "linux")]
 fn available() -> bool {
@@ -215,11 +225,6 @@ fn pixels(badge: Option<u8>) -> Vec<u8> {
         }
     }
     image
-}
-
-/// The same drawing for the window and the task bar.
-pub fn window_icon() -> eframe::egui::IconData {
-    eframe::egui::IconData { rgba: pixels(None), width: SIZE, height: SIZE }
 }
 
 const DIGITS: [[u8; 7]; 10] = [
