@@ -228,7 +228,7 @@ fn add(arguments: &[String]) -> Result<ExitCode, String> {
     match to.unwrap_or_else(|| config.save_to()) {
         SaveTo::Google => crate::open(&google::create_url(&event, zone)),
         SaveTo::Local => {
-            Store::open(paths, &config, zone).add_local(&event).map_err(|e| e.to_string())?
+            Store::open(paths, &config, zone).add_local(&event).map_err(|e| e.to_string())?;
         }
     }
     Ok(ExitCode::SUCCESS)

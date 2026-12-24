@@ -79,7 +79,7 @@ type Step = fn(&[Token], usize, &mut Found, NaiveDateTime, Options) -> usize;
 /// with no hint about time, the event is at the next full hour.
 pub fn parse(text: &str, now: NaiveDateTime, options: Options) -> Parsed {
     let mut tokens = tokenize(text);
-    let location = take_location(text, &mut tokens);
+    let mut location = take_location(text, &mut tokens);
     let mut found = Found::default();
 
     // Dates go first: whether "2-3" is a time depends on there being a day.
@@ -96,6 +96,9 @@ pub fn parse(text: &str, now: NaiveDateTime, options: Options) -> Parsed {
         }
     }
 
+    if location.is_empty() {
+        location = place_after_at(text, &mut tokens);
+    }
     let title = title(text, &tokens, options.lang);
     let spans = merge(text, &tokens);
     let (start, end, all_day) = settle(&found, now, options);
@@ -239,6 +242,27 @@ fn take_location(text: &str, tokens: &mut [Token]) -> String {
     }
     let from = tokens[at].span.start + 1;
     text[from..tokens[end - 1].span.end].trim().trim_end_matches([',', '.']).to_string()
+}
+
+/// "Coffee tomorrow at 4 at Moda". Only for names, and only next to a time: "look at Docs"
+/// is a title.
+fn place_after_at(text: &str, tokens: &mut [Token]) -> String {
+    let raw = |t: &Token| &text[t.span.clone()];
+    let is_name = |t: &Token| !t.used && raw(t).starts_with(|c: char| c.is_uppercase());
+    let Some(at) = tokens.iter().rposition(|t| !t.used && raw(t) == "at") else {
+        return String::new();
+    };
+    let has_time = tokens.iter().any(|t| t.used);
+    let has_title = tokens[..at].iter().any(|t| !t.used);
+    if !has_time || !has_title || !tokens.get(at + 1).is_some_and(is_name) {
+        return String::new();
+    }
+    let rest = tokens[at..].iter().position(|t| t.used).map_or(tokens.len(), |n| at + n);
+    for token in &mut tokens[at..rest] {
+        token.used = true;
+    }
+    let place = &text[tokens[at + 1].span.start..tokens[rest - 1].span.end];
+    place.trim_end_matches([',', '.']).to_string()
 }
 
 /// Whether these words begin something about time, used only to end a location.

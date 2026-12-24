@@ -88,6 +88,8 @@ pub struct App {
     started: bool,
     hidden: bool,
     quitting: bool,
+    #[cfg(target_os = "linux")]
+    prefers_dark: bool,
     reminded: DateTime<Utc>,
 }
 
@@ -161,6 +163,8 @@ impl App {
             started: false,
             hidden,
             quitting: false,
+            #[cfg(target_os = "linux")]
+            prefers_dark: crate::system::prefers_dark(),
             reminded: Utc::now(),
             config,
             store,
@@ -286,6 +290,11 @@ impl App {
         self.toast = Some(Toast { text: text.into(), until, undo: None });
     }
 
+    fn offer_undo(&mut self, text: &str, before: String) {
+        let until = Instant::now() + std::time::Duration::from_secs(8);
+        self.toast = Some(Toast { text: text.into(), until, undo: Some(before) });
+    }
+
     // ------------------------------------------------------------ settings
 
     /// Call after every change to `config`.
@@ -300,6 +309,11 @@ impl App {
     }
 
     fn apply_theme(&self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        ctx.options_mut(|options| {
+            options.fallback_theme =
+                if self.prefers_dark { egui::Theme::Dark } else { egui::Theme::Light };
+        });
         ctx.set_theme(match self.config.theme {
             Theme::System => egui::ThemePreference::System,
             Theme::Light => egui::ThemePreference::Light,
@@ -427,6 +441,10 @@ impl App {
                     self.synced = Some(Utc::now());
                 }
                 Report::Failed { id, problem } => {
+                    // It never worked, so the address is probably wrong. Say so at once.
+                    if self.config.calendars.iter().any(|c| c.id == id && c.name.is_empty()) {
+                        self.settings.open = true;
+                    }
                     self.problems.insert(id, problem);
                 }
             }
@@ -631,6 +649,8 @@ impl App {
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(16, 10))
                     .show(ui, |ui| {
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        ui.spacing_mut().item_spacing.x = 18.0;
                         ui.horizontal(|ui| {
                             ui.label(
                                 egui::RichText::new(&toast.text)

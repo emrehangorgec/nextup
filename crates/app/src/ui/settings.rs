@@ -139,7 +139,8 @@ fn calendars(app: &mut App, ui: &mut Ui, palette: Palette) {
 fn steps(app: &App, ui: &mut Ui, palette: Palette) {
     for (i, step) in app.text.how_to.iter().enumerate() {
         ui.horizontal_top(|ui| {
-            ui.label(RichText::new(format!("{}.", i + 1)).size(12.5).color(palette.muted));
+            let number = RichText::new(format!("{}.", i + 1)).size(12.5).color(palette.muted);
+            ui.add_sized([14.0, 0.0], egui::Label::new(number));
             ui.add(egui::Label::new(RichText::new(*step).size(12.5).color(palette.muted)).wrap());
         });
     }
@@ -198,7 +199,6 @@ fn add(app: &mut App, ctx: &egui::Context) {
         });
         app.config_changed(ctx);
         app.sources_changed();
-        app.settings.open = true;
     }
     app.settings.address.clear();
     app.settings.problem = None;
@@ -369,6 +369,7 @@ fn leave_demo(app: &mut App, ctx: &egui::Context) {
     for source in std::mem::take(&mut app.config.calendars) {
         app.store.forget(&source.id);
     }
+    app.store.pretend(false);
     // What was changed while looking around stays; nothing of the demo does.
     app.demo = false;
     app.settings.open = false;

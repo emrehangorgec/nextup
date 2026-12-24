@@ -254,3 +254,22 @@ fn never_panics_on_nonsense() {
         }
     }
 }
+
+#[test]
+fn places_without_the_sign() {
+    check(
+        Lang::En,
+        &[
+            (
+                "coffee with Mert tomorrow 4pm at Moda",
+                "Coffee with Mert | Fri 25.12.26 16:00-17:00 | @Moda",
+            ),
+            (
+                "dinner at Sam's Place tomorrow 7pm",
+                "Dinner | Fri 25.12.26 19:00-20:00 | @Sam's Place",
+            ),
+            ("look at Docs", "Look at Docs | Thu 24.12.26 11:00-12:00"),
+            ("look at the plan tomorrow", "Look at the plan | Fri 25.12.26"),
+        ],
+    );
+}

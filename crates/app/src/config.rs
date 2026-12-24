@@ -113,11 +113,15 @@ pub struct Paths {
 }
 
 impl Paths {
+    /// Everything in one folder.
+    pub fn at(root: PathBuf) -> Paths {
+        Paths { config: root.clone(), data: root.clone(), cache: root.join("cache") }
+    }
+
     pub fn new() -> io::Result<Paths> {
         // Lets tests, and people who want two separate setups, choose a folder.
         let paths = if let Some(root) = std::env::var_os("NEXTUP_HOME").filter(|r| !r.is_empty()) {
-            let root = PathBuf::from(root);
-            Paths { config: root.clone(), data: root.clone(), cache: root.join("cache") }
+            Paths::at(root.into())
         } else {
             let dirs = ProjectDirs::from("", "", "nextup")
                 .ok_or_else(|| io::Error::other("no home directory"))?;

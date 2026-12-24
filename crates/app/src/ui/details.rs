@@ -1,11 +1,9 @@
 //! The card that opens when an event is clicked.
 
-use std::time::{Duration, Instant};
-
 use eframe::egui::{self, Rect, RichText};
 
 use super::theme::{Palette, medium, semibold};
-use super::{App, Toast, button, entry};
+use super::{App, button, entry};
 use crate::config::LOCAL;
 use crate::store::Item;
 
@@ -90,13 +88,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
     if delete {
         app.selected = None;
         match app.store.remove_local(&event.uid) {
-            Ok(before) => {
-                app.toast = Some(Toast {
-                    text: app.text.deleted.into(),
-                    until: Instant::now() + Duration::from_secs(8),
-                    undo: Some(before),
-                });
-            }
+            Ok(before) => app.offer_undo(app.text.deleted, before),
             Err(_) => app.say(app.text.could_not_save),
         }
         return;

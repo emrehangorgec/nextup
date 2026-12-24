@@ -27,6 +27,7 @@ pub fn show(app: &mut App, ui: &mut Ui, palette: Palette, days: &[NaiveDate]) {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     controls(app, ui, palette);
                     if !narrow {
+                        ui.add_space(8.0);
                         let width = (ui.available_width() - 40.0).clamp(160.0, 440.0);
                         entry::show(app, ui, palette, width);
                     }
@@ -176,6 +177,35 @@ pub fn one_row(
     let mut job = egui::text::LayoutJob::simple_singleline(text.replace('\n', " "), font, color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
     painter.fonts_mut(|f| f.layout_job(job))
+}
+
+/// Breaks text between words only, into at most `most` lines. `None` if a word is wider
+/// than the space.
+pub fn lines(
+    painter: &egui::Painter,
+    text: &str,
+    width: f32,
+    most: usize,
+    font: &egui::FontId,
+    color: egui::Color32,
+) -> Option<Vec<std::sync::Arc<egui::Galley>>> {
+    let measure = |text: &str| painter.layout_no_wrap(text.into(), font.clone(), color).size().x;
+    let mut rows: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        if measure(word) > width {
+            return None;
+        }
+        let full = rows.len() == most;
+        match rows.last_mut() {
+            // On the last line everything is added, and shortened when it is drawn.
+            Some(row) if full || measure(&format!("{row} {word}")) <= width => {
+                row.push(' ');
+                row.push_str(word);
+            }
+            _ => rows.push(word.into()),
+        }
+    }
+    Some(rows.iter().map(|row| one_row(painter, row, width, font.clone(), color)).collect())
 }
 
 // ---------------------------------------------------------------- icons

@@ -9,7 +9,7 @@ use eframe::egui::{
 use nextup_core::layout::columns;
 
 use super::details::Selected;
-use super::header::one_row;
+use super::header::{lines, one_row};
 use super::theme::{Palette, medium, mix, regular, semibold};
 use super::{App, entry};
 use crate::store::Item;
@@ -43,7 +43,7 @@ pub fn show(app: &mut App, ui: &mut Ui, palette: Palette, days: &[NaiveDate]) {
             ..Default::default()
         });
     if let Some(hour) = app.scroll_to.take() {
-        scroll = scroll.vertical_scroll_offset(hour * HOUR);
+        scroll = scroll.vertical_scroll_offset((hour * HOUR - 8.0).max(0.0));
     }
     scroll.show(&mut inner, |ui| hours(app, ui, palette, days, &grid, &items));
 }
@@ -382,15 +382,18 @@ fn block(
         }
         return;
     }
-    let mut job = egui::text::LayoutJob::simple(title.into(), semibold(12.0), ink, inside.width());
     // As many lines as fit above the time.
-    job.wrap.max_rows = (((rect.height() - 22.0) / 15.0) as usize).clamp(1, 3);
-    job.wrap.break_anywhere = false;
-    let galley = clipped.fonts_mut(|f| f.layout_job(job));
+    let most = (((rect.height() - 22.0) / 15.0) as usize).clamp(1, 3);
+    let font = semibold(12.0);
+    let title = lines(&clipped, title, inside.width(), most, &font, ink)
+        .unwrap_or_else(|| vec![one_row(&clipped, title, inside.width(), font, ink)]);
     let mut y = rect.top() + 5.0;
-    let height = galley.size().y;
-    clipped.galley(pos2(inside.left(), y), galley, ink);
-    y += height + 1.0;
+    for galley in title {
+        let height = galley.size().y;
+        clipped.galley(pos2(inside.left(), y), galley, ink);
+        y += height;
+    }
+    y += 1.0;
     let times = format!("{start} – {}", app.clock(item.event.end));
     let galley = one_row(&clipped, &times, inside.width(), regular(11.5), ink);
     let height = galley.size().y;

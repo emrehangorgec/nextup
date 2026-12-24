@@ -1,15 +1,15 @@
 //! The line where events are typed, and the preview of what was understood.
 
 use chrono::{Datelike, Duration, NaiveDateTime};
-use eframe::egui::{self, Align2, Key, Modifiers, Pos2, Rect, TextFormat, text::LayoutJob};
+use eframe::egui::{self, Key, Modifiers, Pos2, Rect, TextFormat, text::LayoutJob};
 use nextup_core::google;
 use nextup_core::lang::Lang;
 use nextup_core::quick::{Options, Parsed, parse};
 
+use super::header::one_row;
 use super::theme::{Palette, medium, mix, regular, semibold};
 use super::{App, button};
 use crate::config::{SaveTo, month_first};
-use crate::store::LOCAL_COLOR;
 
 #[derive(Default)]
 pub struct Entry {
@@ -223,12 +223,12 @@ fn submit(app: &mut App, parsed: &Parsed, to: SaveTo) {
             app.say(app.text.confirm_in_browser);
         }
         SaveTo::Local => {
-            if app.store.add_local(parsed).is_err() {
+            let Ok(before) = app.store.add_local(parsed) else {
                 // The text stays, so nothing typed is lost.
                 app.say(app.text.could_not_save);
                 return;
-            }
-            app.say(app.text.saved);
+            };
+            app.offer_undo(app.text.saved, before);
         }
     }
     app.entry.clear();
@@ -250,7 +250,6 @@ pub fn frame(palette: Palette) -> egui::Frame {
 
 /// The outline of the event being typed, drawn in the calendar.
 pub fn ghost(painter: &egui::Painter, palette: Palette, rect: Rect, title: &str) {
-    let color = palette.calendar(LOCAL_COLOR);
     painter.rect(
         rect,
         6.0,
@@ -258,7 +257,8 @@ pub fn ghost(painter: &egui::Painter, palette: Palette, rect: Rect, title: &str)
         egui::Stroke::new(1.5, palette.accent),
         egui::StrokeKind::Inside,
     );
-    let clipped = painter.with_clip_rect(rect.shrink(3.0));
-    let color = if palette.dark { palette.text } else { mix(color, palette.text, 0.8) };
-    clipped.text(rect.min + egui::vec2(8.0, 4.0), Align2::LEFT_TOP, title, semibold(12.0), color);
+    let galley = one_row(painter, title, rect.width() - 14.0, semibold(12.0), palette.text);
+    // Centered while there is one line, at the top like other events otherwise.
+    let y = if rect.height() < 34.0 { (rect.height() - galley.size().y) / 2.0 } else { 5.0 };
+    painter.galley(rect.min + egui::vec2(9.0, y), galley, palette.text);
 }
