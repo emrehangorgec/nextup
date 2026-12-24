@@ -183,11 +183,15 @@ fn join_meeting() -> Result<ExitCode, String> {
     match soon(&config, &store, Utc::now()).and_then(|(item, _)| item.event.join_url) {
         Some(url) => {
             println!("{}", join::service(&url));
-            crate::open(&url);
+            browse(&url)?;
             Ok(ExitCode::SUCCESS)
         }
         None => Err("the next event has no meeting link".into()),
     }
+}
+
+fn browse(url: &str) -> Result<(), String> {
+    if crate::open(url) { Ok(()) } else { Err(format!("could not open a browser for {url}")) }
 }
 
 fn add(arguments: &[String]) -> Result<ExitCode, String> {
@@ -226,7 +230,7 @@ fn add(arguments: &[String]) -> Result<ExitCode, String> {
     };
     println!("{when}  {}", event.title);
     match to.unwrap_or_else(|| config.save_to()) {
-        SaveTo::Google => crate::open(&google::create_url(&event, zone)),
+        SaveTo::Google => browse(&google::create_url(&event, zone))?,
         SaveTo::Local => {
             Store::open(paths, &config, zone).add_local(&event).map_err(|e| e.to_string())?;
         }

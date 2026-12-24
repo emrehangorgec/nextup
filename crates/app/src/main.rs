@@ -74,11 +74,9 @@ fn window(arguments: &[String]) -> Result<(), String> {
 }
 
 /// Opens a link in the browser. Links come from calendars, so only web pages qualify:
-/// anything else could start a program.
-pub fn open(url: &str) {
-    if url.starts_with("https://") {
-        let _ = webbrowser::open(url);
-    }
+/// anything else could start a program. `false` means no browser was found.
+pub fn open(url: &str) -> bool {
+    url.starts_with("https://") && webbrowser::open(url).is_ok()
 }
 
 pub fn wayland() -> bool {

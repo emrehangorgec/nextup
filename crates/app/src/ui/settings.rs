@@ -166,7 +166,7 @@ fn address_field(app: &mut App, ui: &mut Ui, palette: Palette, width: f32) {
             add(app, ui.ctx());
         }
         if button(ui, palette, app.text.open_google_settings, false).clicked() {
-            crate::open("https://calendar.google.com/calendar/r/settings");
+            app.browse(ui.ctx(), "https://calendar.google.com/calendar/r/settings");
         }
     });
     note(ui, app.text.other_calendars, palette.faint);

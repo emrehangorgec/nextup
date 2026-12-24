@@ -141,7 +141,7 @@ fn next_up(app: &mut App, ui: &mut Ui, palette: Palette) {
             egui::UiBuilder::new().max_rect(place).layout(Layout::right_to_left(Align::Center)),
         );
         if button(&mut inner, palette, &label, true).clicked() {
-            crate::open(url);
+            app.browse(ui.ctx(), url);
         }
         right = place.left() - 12.0;
     }

@@ -83,7 +83,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
         });
 
     if join && let Some(url) = &event.join_url {
-        crate::open(url);
+        app.browse(ctx, url);
     }
     if delete {
         app.selected = None;

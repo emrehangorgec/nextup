@@ -290,6 +290,16 @@ impl App {
         self.toast = Some(Toast { text: text.into(), until, undo: None });
     }
 
+    /// Opens a link, or leaves it on the clipboard when there is no browser to open it.
+    fn browse(&mut self, ctx: &egui::Context, url: &str) -> bool {
+        let opened = crate::open(url);
+        if !opened {
+            ctx.copy_text(url.to_string());
+            self.say(self.text.no_browser);
+        }
+        opened
+    }
+
     fn offer_undo(&mut self, text: &str, before: String) {
         let until = Instant::now() + std::time::Duration::from_secs(8);
         self.toast = Some(Toast { text: text.into(), until, undo: Some(before) });
@@ -367,9 +377,14 @@ impl App {
             instance::Request::Show => show(),
             instance::Request::QuickAdd => quick(),
         });
-        if self.hidden && self.tray.is_none() {
-            // Nowhere to click to get the window back.
-            self.show_window(ctx);
+        if self.hidden {
+            if self.tray.is_some() {
+                // The first frame always shows the window. This takes it back right after.
+                hide_window(ctx);
+            } else {
+                // Nowhere to click to get it back later.
+                self.show_window(ctx);
+            }
         }
     }
 
@@ -402,7 +417,7 @@ impl App {
                 }
                 Wish::Join => {
                     if let Some(url) = self.focus().and_then(|(i, _)| i.event.join_url.clone()) {
-                        crate::open(&url);
+                        self.browse(ctx, &url);
                     }
                 }
                 Wish::Sync => self.sync_now(),
@@ -487,7 +502,7 @@ impl App {
         let Some(minutes) = self.config.remind.filter(|_| !self.demo) else { return };
         let events: Vec<Occurrence> = self.upcoming.iter().map(|i| i.event.clone()).collect();
         for event in due(&events, since, now, Duration::minutes(minutes)) {
-            let left = (event.start - now).num_seconds().div_euclid(60).max(0);
+            let left = ((event.start - now).num_seconds() + 59).div_euclid(60).max(0);
             let mut body = format!("{} · {}", self.clock(event.start), self.lang.starts_in(left));
             if !event.location.is_empty() && event.join_url.is_none() {
                 body += &format!(" · {}", event.location);
@@ -509,12 +524,7 @@ impl App {
             ctx.input(|i| (i.viewport().close_requested(), i.viewport().focused.unwrap_or(true)));
         if closing && !self.quitting && self.tray.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            // Wayland cannot hide a window, only minimize it.
-            ctx.send_viewport_cmd(if crate::wayland() {
-                ViewportCommand::Minimized(true)
-            } else {
-                ViewportCommand::Visible(false)
-            });
+            hide_window(ctx);
             self.hidden = true;
             self.selected = None;
         }
@@ -676,6 +686,15 @@ impl App {
             self.say(self.text.could_not_save);
         }
     }
+}
+
+fn hide_window(ctx: &egui::Context) {
+    // Wayland cannot hide a window, only minimize it.
+    ctx.send_viewport_cmd(if crate::wayland() {
+        ViewportCommand::Minimized(true)
+    } else {
+        ViewportCommand::Visible(false)
+    });
 }
 
 /// The part of an address that is safe to show.

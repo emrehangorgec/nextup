@@ -125,7 +125,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, palette: Palette, width: f32) {
             // Keep typing: there is a time but no name yet.
             app.entry.focus = true;
         } else {
-            submit(app, &parsed, to);
+            submit(app, ui.ctx(), &parsed, to);
         }
     }
 }
@@ -215,12 +215,13 @@ fn describe(app: &App, parsed: &Parsed) -> String {
     out
 }
 
-fn submit(app: &mut App, parsed: &Parsed, to: SaveTo) {
+fn submit(app: &mut App, ctx: &egui::Context, parsed: &Parsed, to: SaveTo) {
     match to {
         SaveTo::Google => {
-            crate::open(&google::create_url(parsed, app.zone));
-            app.expecting = true;
-            app.say(app.text.confirm_in_browser);
+            if app.browse(ctx, &google::create_url(parsed, app.zone)) {
+                app.expecting = true;
+                app.say(app.text.confirm_in_browser);
+            }
         }
         SaveTo::Local => {
             let Ok(before) = app.store.add_local(parsed) else {
