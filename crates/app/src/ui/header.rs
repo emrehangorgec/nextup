@@ -7,7 +7,7 @@ use eframe::egui::{
 use nextup_core::next::Phase;
 
 use super::theme::{Palette, medium, mix, regular, semibold};
-use super::{App, button, entry};
+use super::{App, SOON, button, entry};
 use crate::config::View;
 
 pub fn show(app: &mut App, ui: &mut Ui, palette: Palette, days: &[NaiveDate]) {
@@ -151,11 +151,17 @@ fn next_up(app: &mut App, ui: &mut Ui, palette: Palette) {
     let mut x = rect.left() + 18.0;
     text.circle_filled(pos2(x, center), 4.5, palette.calendar(item.color));
     x += 14.0;
-    let when = text.layout_no_wrap(app.when(&item.event, phase), semibold(13.5), ink);
-    let times = format!("{} – {}", app.clock(item.event.start), app.clock(item.event.end));
-    let times = match phase {
-        Phase::Upcoming(_) | Phase::Running(_) => text.layout_no_wrap(times, regular(13.0), ink),
+    let when = match phase {
+        // The hours come right after it.
+        Phase::Upcoming(minutes) if minutes >= SOON => {
+            let day = item.event.start.with_timezone(&app.zone).date_naive();
+            app.lang.day(day, app.today())
+        }
+        _ => app.when(&item.event, phase),
     };
+    let when = text.layout_no_wrap(when, semibold(13.5), ink);
+    let times = format!("{} – {}", app.clock(item.event.start), app.clock(item.event.end));
+    let times = text.layout_no_wrap(times, regular(13.0), ink);
     // The time matters most, so the title is what gets shortened.
     let room = right - x - when.size().x - times.size().x - 40.0;
     let title = one_row(&text, app.title(&item.event), room.max(60.0), semibold(13.5), ink);

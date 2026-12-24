@@ -45,6 +45,17 @@ impl Store {
         store
     }
 
+    /// The computer is in another time zone now. Events without a zone of their own move
+    /// with it, so everything is read again.
+    pub fn move_to(&mut self, zone: Tz, config: &Config) {
+        self.zone = zone;
+        self.generation += 1;
+        for source in &config.calendars {
+            self.load_cached(&source.id);
+        }
+        self.load_local();
+    }
+
     pub fn load_cached(&mut self, id: &str) {
         if let Ok(bytes) = fs::read(self.paths.cached(id))
             && let Ok(calendar) = Calendar::parse(&bytes, self.zone)

@@ -9,6 +9,7 @@ use chrono_tz::Tz;
 use nextup_core::ics::Calendar;
 
 use crate::config::{Paths, Source, write_private};
+use crate::store::local_zone;
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
 /// Twenty years of a busy life is a few megabytes.
@@ -41,13 +42,7 @@ pub enum Report {
 }
 
 /// Runs until the command channel closes. `notify` is called after every report.
-pub fn run(
-    paths: Paths,
-    zone: Tz,
-    commands: Receiver<Command>,
-    reports: Sender<Report>,
-    notify: impl Fn(),
-) {
+pub fn run(paths: Paths, commands: Receiver<Command>, reports: Sender<Report>, notify: impl Fn()) {
     let mut client = Client::new();
     let mut sources = Vec::new();
     loop {
@@ -73,6 +68,8 @@ pub fn run(
         if !send(Report::Started) {
             return;
         }
+        // Asked every time, because laptops travel.
+        let zone = local_zone();
         for source in &sources {
             let id = source.id.clone();
             send(match client.fetch(&paths, source, zone) {
@@ -302,8 +299,7 @@ mod tests {
         let (commands, command_receiver) = channel();
         let (report_sender, reports) = channel();
         let paths = temporary();
-        let worker =
-            std::thread::spawn(move || run(paths, Tz::UTC, command_receiver, report_sender, || {}));
+        let worker = std::thread::spawn(move || run(paths, command_receiver, report_sender, || {}));
         commands.send(Command::Sources(vec![source(&url)])).unwrap();
         let wait = || reports.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(wait(), Report::Started));

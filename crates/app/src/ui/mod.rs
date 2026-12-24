@@ -95,6 +95,9 @@ pub struct App {
     reminded: DateTime<Utc>,
 }
 
+/// Up to this many minutes ahead, "in 3 h" says more than a time of day.
+const SOON: i64 = 6 * 60;
+
 type ViewKey = (NaiveDate, NaiveDate, u64);
 
 struct Toast {
@@ -118,7 +121,7 @@ impl App {
         let paths = store.paths.clone();
         // Without the thread the calendar still shows the copies from last time.
         let _ = std::thread::Builder::new().name("sync".into()).spawn(move || {
-            sync::run(paths, zone, command_receiver, report_sender, || repaint.request_repaint());
+            sync::run(paths, command_receiver, report_sender, || repaint.request_repaint());
         });
         if !demo {
             let _ = commands.send(Command::Sources(config.calendars.clone()));
@@ -253,7 +256,13 @@ impl App {
         let now = self.now();
         let key = (self.store.generation, now.timestamp().div_euclid(60));
         if key != self.upcoming_key {
-            self.upcoming_key = key;
+            let zone = crate::store::local_zone();
+            if zone != self.zone {
+                self.zone = zone;
+                self.store.move_to(zone, &self.config);
+                self.go_to_today();
+            }
+            self.upcoming_key = (self.store.generation, key.1);
             self.upcoming = self.store.between(&self.config, now, now + Duration::days(7));
         }
     }
@@ -279,7 +288,7 @@ impl App {
     fn when(&self, event: &Occurrence, phase: Phase) -> String {
         match phase {
             Phase::Running(minutes) => self.lang.time_left(minutes),
-            Phase::Upcoming(minutes) if minutes < 6 * 60 => self.lang.starts_in(minutes),
+            Phase::Upcoming(minutes) if minutes < SOON => self.lang.starts_in(minutes),
             Phase::Upcoming(_) => {
                 let day = event.start.with_timezone(&self.zone).date_naive();
                 format!("{} {}", self.lang.day(day, self.today()), self.clock(event.start))

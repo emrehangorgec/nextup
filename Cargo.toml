@@ -18,3 +18,12 @@ panic = "abort"
 # Drawing text and shapes in a debug build is painfully slow without this.
 [profile.dev.package."*"]
 opt-level = 2
+
+# For the build server: nothing is run for long there, so compiling is what takes time.
+[profile.ci]
+inherits = "dev"
+debug = false
+incremental = false
+
+[profile.ci.package."*"]
+opt-level = 0
