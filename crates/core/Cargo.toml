@@ -1,0 +1,14 @@
+[package]
+name = "nextup-core"
+description = "Calendar parsing, recurrence, natural language input and next-event logic for nextup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.46", default-features = false, features = ["std", "clock", "serde"] }
+chrono-tz = "0.10.4"
+rrule = "0.14.0"
+serde = { version = "1.0.230", features = ["derive"] }
