@@ -71,6 +71,8 @@ fn window(arguments: &[String]) -> Result<(), String> {
             .with_inner_size([1120.0, 760.0])
             .with_min_inner_size([360.0, 420.0])
             .with_visible(!hidden),
+        // Windows would put it wherever it likes, even partly off the screen.
+        centered: cfg!(windows),
         ..Default::default()
     };
     let start = ui::Start { config, store, demo, hidden, quick, message };

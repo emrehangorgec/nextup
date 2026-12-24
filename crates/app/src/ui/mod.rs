@@ -595,6 +595,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         if !self.started {
+            fit_to_screen(ctx);
             self.start(ctx);
         }
         self.handle_reports(ctx);
@@ -701,6 +702,28 @@ impl App {
     }
 }
 
+/// Shrinks the window if the screen is smaller than it, as on many laptops.
+fn fit_to_screen(ctx: &egui::Context) {
+    let (monitor, window) =
+        ctx.input(|i| (i.viewport().monitor_size, i.viewport().inner_rect.map(|r| r.size())));
+    let (Some(monitor), Some(window)) = (monitor, window) else { return };
+    if let Some(size) = fitting(monitor, window) {
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        let corner = (monitor - size - TASKBAR_AND_TITLE).max(egui::Vec2::ZERO) / 2.0;
+        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(corner.to_pos2()));
+    }
+}
+
+const TASKBAR_AND_TITLE: egui::Vec2 = egui::vec2(16.0, 96.0);
+
+/// The size to change to, or `None` if the window fits.
+fn fitting(monitor: egui::Vec2, window: egui::Vec2) -> Option<egui::Vec2> {
+    // Some systems report no size at all.
+    let known = monitor.x > 0.0 && monitor.y > 0.0;
+    let size = window.min(monitor - TASKBAR_AND_TITLE).max(egui::vec2(360.0, 420.0));
+    (known && size != window).then_some(size)
+}
+
 /// On a Mac the whole app is hidden, as with Command-H. The system then brings it back
 /// when the user picks it in the Dock or in Spotlight.
 #[cfg(target_os = "macos")]
@@ -756,6 +779,16 @@ mod tests {
     fn a_secret_address_is_never_shown() {
         let url = "https://calendar.google.com/calendar/ical/me/private-abc123/basic.ics";
         assert_eq!(host(url), "calendar.google.com");
+    }
+
+    #[test]
+    fn the_window_fits_small_screens() {
+        use egui::{Vec2, vec2};
+        let window = vec2(1120.0, 760.0);
+        assert_eq!(fitting(vec2(1920.0, 1080.0), window), None);
+        assert_eq!(fitting(vec2(1366.0, 768.0), window), Some(vec2(1120.0, 672.0)));
+        assert_eq!(fitting(vec2(1024.0, 768.0), window), Some(vec2(1008.0, 672.0)));
+        assert_eq!(fitting(Vec2::ZERO, window), None);
     }
 
     #[test]
