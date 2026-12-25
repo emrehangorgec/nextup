@@ -28,6 +28,8 @@ Fast, native, open source. One small program, no browser inside.
 
 ## Install
 
+This is the first version. If something does not work, please [open an issue](https://github.com/emrehangorgec/nextup/issues).
+
 Downloads are on the [releases page](https://github.com/emrehangorgec/nextup/releases).
 
 | | |
@@ -48,7 +50,7 @@ Want to look around first? `nextup --demo` opens a made-up week.
 
 Press **Connect Google Calendar** and sign in on Google's page. nextup asks for two permissions: to see and change your events, and to see the list of your calendars. You can connect several accounts.
 
-Google has not reviewed nextup yet, so its page shows a warning. Choose *Advanced → Go to nextup* to continue. If you would rather not, there is a way without signing in.
+Google has not reviewed nextup yet, so its page shows a warning. Choose *Advanced → Go to nextup* to continue. Until the review is done, Google also lets only 100 people connect. If you would rather not sign in, or the 100 places are gone, there is a way without it.
 
 ### Without signing in
 
@@ -116,7 +118,7 @@ $ nextup add "coffee with Deniz friday 4pm" --local
 
 ## Good to know
 
-- **Your data stays here.** nextup talks to Google and to the addresses you add, and to nothing else. What it needs to get into your calendar, the sign-in or the secret address, is in a file only your user can open and is never printed. *Sign out* deletes it and takes the permission back at Google.
+- **Your data stays here.** nextup talks to Google and to the addresses you add, and to nothing else. What it needs to get into your calendar, the sign-in or the secret address, is in a file only your user can open and is never printed. *Sign out* deletes it and takes the permission back at Google. Here is the [privacy policy](https://www.emrehangorgec.com/nextup/privacy.html).
 - **nextup checks for changes every five minutes**, and when you come back to the window. Calendars connected by address can take longer: how soon a change shows up there is up to Google.
 - **GNOME** shows tray icons only with the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes. Without a tray, closing the window quits nextup, and reminders stop.
 
