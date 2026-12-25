@@ -11,23 +11,29 @@ mod theme;
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use eframe::egui::{self, ViewportCommand};
+use nextup_core::edit::Edit;
 use nextup_core::lang::Lang;
 use nextup_core::next::{Phase, due, focus};
+use nextup_core::quick::Parsed;
 use nextup_core::{Occurrence, join, tz};
 
-use crate::config::{Config, Theme, View};
-use crate::store::{Item, Store};
+use crate::config::{Config, LOCAL, Theme, View};
+use crate::google::auth::{self, Keys, SignIn};
+use crate::google::{Change, Target};
+use crate::store::{Item, Pending, Store};
 use crate::sync::{self, Command, Problem, Report};
 use crate::system::shortcut::Shortcut;
 use crate::system::tray::{self, Action, Tray};
 use crate::system::{instance, notify};
-use text::Text;
+use text::{Text, problem as sync_problem};
 use theme::Palette;
 
 /// Something asked for from outside the window: the tray, a shortcut, a second start.
@@ -82,6 +88,17 @@ pub struct App {
     expecting: bool,
     was_focused: bool,
 
+    /// Whether this copy of nextup can offer signing in.
+    can_sign_in: bool,
+    /// Waiting for the browser. Setting it to true gives up.
+    signing_in: Option<Arc<AtomicBool>>,
+    /// The number of the next change.
+    ticket: u64,
+    /// What was typed for events that are on their way, in case they do not arrive.
+    typed: HashMap<u64, String>,
+    /// A deleted event, while it can still be brought back.
+    deleting: Option<(u64, String, Change)>,
+
     wishes: Receiver<Wish>,
     wish: Sender<Wish>,
     tray: Option<Tray>,
@@ -103,8 +120,16 @@ type ViewKey = (NaiveDate, NaiveDate, u64);
 struct Toast {
     text: String,
     until: Instant,
-    /// The local calendar as it was, to go back to.
-    undo: Option<String>,
+    undo: Option<Undo>,
+}
+
+enum Undo {
+    /// The calendar on this computer as it was.
+    File(String),
+    /// Google has the change already, so this changes it back.
+    Change { source: String, change: Change, pending: Box<Pending> },
+    /// Not sent yet: `App::deleting`.
+    Deleting,
 }
 
 impl App {
@@ -161,6 +186,11 @@ impl App {
             problems: HashMap::new(),
             expecting: false,
             was_focused: true,
+            can_sign_in: Keys::find(&store.paths).is_some(),
+            signing_in: None,
+            ticket: 0,
+            typed: HashMap::new(),
+            deleting: None,
             wishes,
             wish,
             tray: None,
@@ -297,8 +327,14 @@ impl App {
     }
 
     fn say(&mut self, text: impl Into<String>) {
-        let until = Instant::now() + std::time::Duration::from_secs(5);
-        self.toast = Some(Toast { text: text.into(), until, undo: None });
+        self.toast(text.into(), 5, None);
+    }
+
+    fn toast(&mut self, text: String, seconds: u64, undo: Option<Undo>) {
+        // The button that could bring it back is about to go.
+        self.finish_deleting();
+        let until = Instant::now() + std::time::Duration::from_secs(seconds);
+        self.toast = Some(Toast { text, until, undo });
     }
 
     /// Opens a link, or leaves it on the clipboard when there is no browser to open it.
@@ -311,9 +347,244 @@ impl App {
         opened
     }
 
-    fn offer_undo(&mut self, text: &str, before: String) {
-        let until = Instant::now() + std::time::Duration::from_secs(8);
-        self.toast = Some(Toast { text: text.into(), until, undo: Some(before) });
+    fn offer_undo(&mut self, text: &str, undo: Undo) {
+        self.toast(text.into(), 8, Some(undo));
+    }
+
+    // ------------------------------------------------------------ changing events
+
+    /// Shows a change at once and sends it to Google. Returns its number.
+    fn send(&mut self, source: &str, change: Change, pending: Pending) -> Option<u64> {
+        let source = self.config.source(source)?.clone();
+        self.ticket += 1;
+        let ticket = self.ticket;
+        self.store.expect(Pending { ticket, source: source.id.clone(), ..pending });
+        let _ = self.commands.send(Command::Change { ticket, source, change: Box::new(change) });
+        Some(ticket)
+    }
+
+    /// Adds an event to a calendar of a signed-in account.
+    fn add_event(&mut self, source: &str, parsed: &Parsed, typed: &str) {
+        let Ok(id) = auth::random() else { return self.say(self.text.refused) };
+        let span = nextup_core::edit::Span {
+            start: parsed.start,
+            end: parsed.end,
+            all_day: parsed.all_day,
+        };
+        let blank = Occurrence {
+            uid: format!("{id}@google.com"),
+            title: parsed.title.clone(),
+            location: parsed.location.clone(),
+            notes: String::new(),
+            start: DateTime::UNIX_EPOCH,
+            end: DateTime::UNIX_EPOCH,
+            all_day: None,
+            join_url: join::find([parsed.location.as_str()]),
+            remote: None,
+        };
+        let shows = Edit { time: Some(span), ..Edit::default() }.apply(&blank, self.zone);
+        let target = Target {
+            id: id.clone(),
+            series: parsed.rrule.is_some().then(|| id.clone()),
+            start: shows.start,
+            whole: true,
+        };
+        let undo = Undo::Change {
+            source: source.to_string(),
+            change: Change::Remove { target },
+            pending: Box::new(Pending {
+                hides: Some((shows.uid.clone(), shows.start)),
+                whole: true,
+                ..Pending::default()
+            }),
+        };
+        let change = Change::Add { id, event: parsed.clone() };
+        let pending = Pending { shows: Some(shows), ..Pending::default() };
+        if let Some(ticket) = self.send(source, change, pending) {
+            self.typed.insert(ticket, typed.to_string());
+            self.offer_undo(self.text.saved, undo);
+        }
+    }
+
+    /// Changes an event, on this date or on all of them.
+    fn change_event(&mut self, item: &Item, edit: Edit, whole: bool, said: &str) {
+        if edit.is_empty() {
+            return;
+        }
+        if item.source == LOCAL {
+            match self.store.change_local(&item.event, &edit) {
+                Ok(before) => self.offer_undo(said, Undo::File(before)),
+                Err(_) => self.say(self.text.could_not_save),
+            }
+            return;
+        }
+        let Some(target) = Target::of(&item.event, whole) else { return };
+        let after = edit.apply(&item.event, self.zone);
+        let back = Change::Edit {
+            // The whole series is found by where it is, one date by where it was.
+            target: Target {
+                start: if whole { after.start } else { target.start },
+                ..target.clone()
+            },
+            edit: edit.undo(&item.event, self.zone),
+        };
+        let here = |event: &Occurrence| Some((event.uid.clone(), event.start));
+        let undo = Undo::Change {
+            source: item.source.clone(),
+            change: back,
+            pending: Box::new(Pending {
+                hides: here(&after),
+                shows: Some(item.event.clone()),
+                ..Pending::default()
+            }),
+        };
+        let pending =
+            Pending { hides: here(&item.event), shows: Some(after), ..Pending::default() };
+        if self.send(&item.source, Change::Edit { target, edit }, pending).is_some() {
+            self.offer_undo(said, undo);
+        }
+    }
+
+    /// Deletes an event. Google is told once it is too late to undo, because an event
+    /// that was deleted there comes back without its guests and its meeting link.
+    fn delete_event(&mut self, item: &Item, whole: bool) {
+        if item.source == LOCAL {
+            match self.store.remove_local(&item.event.uid) {
+                Ok(before) => self.offer_undo(self.text.deleted, Undo::File(before)),
+                Err(_) => self.say(self.text.could_not_save),
+            }
+            return;
+        }
+        let Some(target) = Target::of(&item.event, whole) else { return };
+        self.offer_undo(self.text.deleted, Undo::Deleting);
+        self.ticket += 1;
+        self.store.expect(Pending {
+            ticket: self.ticket,
+            source: item.source.clone(),
+            hides: Some((item.event.uid.clone(), item.event.start)),
+            whole,
+            shows: None,
+        });
+        self.deleting = Some((self.ticket, item.source.clone(), Change::Remove { target }));
+    }
+
+    fn finish_deleting(&mut self) {
+        let Some((ticket, source, change)) = self.deleting.take() else { return };
+        match self.config.source(&source).cloned() {
+            Some(source) => {
+                let _ = self.commands.send(Command::Change {
+                    ticket,
+                    source,
+                    change: Box::new(change),
+                });
+            }
+            None => self.store.settle(ticket),
+        }
+    }
+
+    fn undo(&mut self, undo: Undo) {
+        match undo {
+            Undo::File(file) => {
+                if self.store.restore_local(&file).is_err() {
+                    self.say(self.text.could_not_save);
+                }
+            }
+            Undo::Change { source, change, pending } => {
+                self.send(&source, change, *pending);
+            }
+            Undo::Deleting => {
+                if let Some((ticket, ..)) = self.deleting.take() {
+                    self.store.settle(ticket);
+                }
+            }
+        }
+    }
+
+    /// Whether dragging may move this event. Not when others would get an email about
+    /// every slip of the hand.
+    fn can_drag(&self, item: &Item) -> bool {
+        match &item.event.remote {
+            Some(remote) => remote.editable && !remote.guests,
+            None => item.source == LOCAL && !self.store.repeats(item),
+        }
+    }
+
+    fn can_edit(&self, item: &Item) -> bool {
+        item.source == LOCAL || item.event.remote.as_ref().is_some_and(|r| r.editable)
+    }
+
+    // ------------------------------------------------------------ accounts
+
+    /// Opens Google's page. `account` is set when someone has to sign in again.
+    fn sign_in(&mut self, ctx: &egui::Context, account: Option<&str>) {
+        self.give_up_signing_in();
+        let Some(keys) = Keys::find(&self.store.paths) else { return };
+        let Ok(sign_in) = SignIn::new(&keys, account) else {
+            return self.say(sync_problem(self.lang, Problem::Offline));
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.signing_in = Some(cancelled.clone());
+        let url = sign_in.url.clone();
+        let (commands, goodbye) = (self.commands.clone(), self.text.back_to_nextup);
+        let _ = std::thread::Builder::new().name("sign-in".into()).spawn(move || {
+            let answer = sign_in.wait(&cancelled, goodbye);
+            if !cancelled.load(Ordering::Relaxed) {
+                let _ = commands.send(Command::SignIn(answer));
+            }
+        });
+        self.browse(ctx, &url);
+    }
+
+    fn give_up_signing_in(&mut self) {
+        if let Some(cancelled) = self.signing_in.take() {
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn signed_in(
+        &mut self,
+        ctx: &egui::Context,
+        result: Result<(String, Vec<nextup_core::google::Listed>), Option<Problem>>,
+    ) {
+        self.signing_in = None;
+        match result {
+            Ok((account, list)) => {
+                self.problems.remove(&account);
+                self.adopt(ctx, &account, &list);
+                self.sources_changed();
+                self.say((self.text.connected)(&account));
+            }
+            Err(Some(problem)) => self.say(sync_problem(self.lang, problem)),
+            Err(None) => return,
+        }
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    /// Follows the calendars of an account. Returns whether something was different.
+    fn adopt(
+        &mut self,
+        ctx: &egui::Context,
+        account: &str,
+        list: &[nextup_core::google::Listed],
+    ) -> bool {
+        let (changed, gone) = self.config.adopt(account, list, theme::closest);
+        for id in gone {
+            self.store.forget(&id);
+            self.problems.remove(&id);
+        }
+        if changed {
+            self.config_changed(ctx);
+        }
+        changed
+    }
+
+    fn sign_out(&mut self, ctx: &egui::Context, account: &str) {
+        self.finish_deleting();
+        self.toast = None;
+        let _ = self.commands.send(Command::SignOut(account.to_string()));
+        self.problems.remove(account);
+        self.adopt(ctx, account, &[]);
+        self.sources_changed();
     }
 
     // ------------------------------------------------------------ settings
@@ -427,7 +698,10 @@ impl App {
                     }
                 }
                 Wish::Sync => self.sync_now(),
-                Wish::Reload => self.store.load_local(),
+                Wish::Reload => {
+                    self.store.load_local();
+                    self.sync_now();
+                }
                 Wish::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -439,6 +713,32 @@ impl App {
     fn handle_reports(&mut self, ctx: &egui::Context) {
         while let Ok(report) = self.reports.try_recv() {
             match report {
+                Report::SignedIn(result) => self.signed_in(ctx, result),
+                Report::Calendars { account, list } => {
+                    self.problems.remove(&account);
+                    // Signed out while the answer was on its way.
+                    let known = self.config.accounts().contains(&account);
+                    if known && self.adopt(ctx, &account, &list) {
+                        self.sources_changed();
+                    }
+                }
+                Report::Changed { ticket, id, result } => {
+                    self.store.settle(ticket);
+                    let typed = self.typed.remove(&ticket);
+                    match result {
+                        Ok(calendar) if self.config.source(&id).is_some() => {
+                            self.store.put(&id, calendar);
+                        }
+                        Ok(_) => {}
+                        Err(problem) => {
+                            if let Some(typed) = typed.filter(|_| self.entry.text.is_empty()) {
+                                self.entry.text = typed;
+                                self.entry.focus = true;
+                            }
+                            self.say(text::not_changed(self.lang, problem));
+                        }
+                    }
+                }
                 Report::Started => self.syncing = true,
                 Report::Finished => self.syncing = false,
                 Report::Loaded { id, calendar } => {
@@ -532,6 +832,8 @@ impl App {
         if closing && !self.quitting && self.tray.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             hide_window(ctx);
+            self.toast = None;
+            self.finish_deleting();
             self.selected = None;
         }
         if focused && !self.was_focused {
@@ -599,6 +901,10 @@ impl eframe::App for App {
             self.start(ctx);
         }
         self.handle_reports(ctx);
+        if self.toast.as_ref().is_some_and(|toast| Instant::now() >= toast.until) {
+            self.toast = None;
+            self.finish_deleting();
+        }
         self.refresh_upcoming();
         self.handle_wishes(ctx);
         self.window_events(ctx);
@@ -636,6 +942,21 @@ impl eframe::App for App {
         self.show_toast(&ctx, palette);
     }
 
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.give_up_signing_in();
+        self.finish_deleting();
+        // What is on its way should arrive.
+        let until = Instant::now() + std::time::Duration::from_secs(5);
+        while self.store.is_waiting()
+            && let Ok(report) =
+                self.reports.recv_timeout(until.saturating_duration_since(Instant::now()))
+        {
+            if let Report::Changed { ticket, .. } = report {
+                self.store.settle(ticket);
+            }
+        }
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
@@ -657,15 +978,11 @@ impl App {
 
     fn show_toast(&mut self, ctx: &egui::Context, palette: Palette) {
         let Some(toast) = &self.toast else { return };
-        let now = Instant::now();
-        if now >= toast.until {
-            self.toast = None;
-            return;
-        }
-        ctx.request_repaint_after(toast.until - now);
+        ctx.request_repaint_after(toast.until.saturating_duration_since(Instant::now()));
         let mut undo = false;
+        // Below the card of an event, so it never covers the buttons there.
         egui::Area::new(egui::Id::unique("toast"))
-            .order(egui::Order::Tooltip)
+            .order(egui::Order::Middle)
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -22.0])
             .show(ctx, |ui| {
                 egui::Frame::new()
@@ -693,11 +1010,8 @@ impl App {
                         });
                     });
             });
-        if undo
-            && let Some(Toast { undo: Some(file), .. }) = self.toast.take()
-            && self.store.restore_local(&file).is_err()
-        {
-            self.say(self.text.could_not_save);
+        if undo && let Some(Toast { undo: Some(undo), .. }) = self.toast.take() {
+            self.undo(undo);
         }
     }
 }

@@ -3,6 +3,7 @@
 mod cli;
 mod config;
 mod demo;
+mod google;
 mod store;
 mod sync;
 mod system;

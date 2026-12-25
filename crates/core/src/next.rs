@@ -77,6 +77,7 @@ mod tests {
             end: at(end),
             all_day: None,
             join_url: None,
+            remote: None,
         }
     }
 

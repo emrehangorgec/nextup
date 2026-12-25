@@ -5,8 +5,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
+use nextup_core::google::Listed;
 use nextup_core::lang::Lang;
 use serde::{Deserialize, Serialize};
+
+use crate::google::auth::decode;
 
 /// The calendar kept on this computer. It always exists.
 pub const LOCAL: &str = "local";
@@ -21,6 +24,19 @@ pub struct Source {
     pub color: usize,
     #[serde(default)]
     pub hidden: bool,
+    /// Set for calendars of a signed-in account, which have no `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub google: Option<InAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InAccount {
+    /// The address of the account.
+    pub account: String,
+    /// Google's name for the calendar.
+    pub calendar: String,
+    pub writable: bool,
+    pub primary: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,11 +57,14 @@ pub enum View {
     Month,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SaveTo {
+    /// Google's own page in the browser, which works without signing in.
     Google,
     Local,
+    /// A calendar of a signed-in account, by the `id` of its `Source`.
+    Calendar(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -90,14 +109,105 @@ impl Config {
     }
 
     pub fn save_to(&self) -> SaveTo {
-        self.save_to.unwrap_or_else(|| {
-            if self.calendars.iter().any(|c| c.url.contains("calendar.google.com/")) {
-                SaveTo::Google
-            } else {
-                SaveTo::Local
+        match &self.save_to {
+            Some(SaveTo::Local) => SaveTo::Local,
+            Some(SaveTo::Calendar(id)) if self.writable().any(|c| c.id == *id) => {
+                SaveTo::Calendar(id.clone())
             }
-        })
+            Some(SaveTo::Google) => self.google(),
+            _ if self
+                .calendars
+                .iter()
+                .any(|c| c.google.is_some() || c.url.contains("calendar.google.com/")) =>
+            {
+                self.google()
+            }
+            _ => SaveTo::Local,
+        }
     }
+
+    /// The best way to put something in Google Calendar.
+    pub fn google(&self) -> SaveTo {
+        let primary = self.writable().find(|c| c.google.as_ref().is_some_and(|g| g.primary));
+        primary.map_or(SaveTo::Google, |c| SaveTo::Calendar(c.id.clone()))
+    }
+
+    /// Calendars nextup can add events to directly.
+    pub fn writable(&self) -> impl Iterator<Item = &Source> {
+        self.calendars.iter().filter(|c| c.google.as_ref().is_some_and(|g| g.writable))
+    }
+
+    pub fn source(&self, id: &str) -> Option<&Source> {
+        self.calendars.iter().find(|c| c.id == id)
+    }
+
+    /// Makes the calendars of a signed-in account look like `list`. Returns whether
+    /// anything changed, and which calendars are gone.
+    pub fn adopt(
+        &mut self,
+        account: &str,
+        list: &[Listed],
+        color: impl Fn([u8; 3]) -> usize,
+    ) -> (bool, Vec<String>) {
+        let before = self.calendars.clone();
+        let of_account = |source: &Source| {
+            source.google.as_ref().filter(|g| g.account == account).map(|g| g.calendar.clone())
+        };
+        let mut list: Vec<&Listed> = list.iter().filter(|c| c.readable()).collect();
+        list.sort_by_key(|c| !c.primary);
+        for listed in &list {
+            let google = Some(InAccount {
+                account: account.to_string(),
+                calendar: listed.id.clone(),
+                writable: listed.writable(),
+                primary: listed.primary,
+            });
+            let name = listed.name().to_string();
+            let known = |source: &&mut Source| match of_account(source) {
+                Some(id) => id == listed.id,
+                // The secret address has done its work.
+                None => secret_address_of(&source.url)
+                    .is_some_and(|id| id.eq_ignore_ascii_case(&listed.id)),
+            };
+            if let Some(source) = self.calendars.iter_mut().find(known) {
+                source.url.clear();
+                (source.name, source.google) = (name, google);
+            } else {
+                self.calendars.push(Source {
+                    id: new_id(),
+                    name,
+                    url: String::new(),
+                    color: listed.color().map_or(self.calendars.len(), &color),
+                    hidden: !listed.selected && !listed.primary,
+                    google,
+                });
+            }
+        }
+        self.calendars.retain(|source| {
+            of_account(source).is_none_or(|id| list.iter().any(|listed| listed.id == id))
+        });
+        let kept = |source: &&Source| self.calendars.iter().any(|c| c.id == source.id);
+        let gone = before.iter().filter(|c| !kept(c)).map(|c| c.id.clone()).collect();
+        (before != self.calendars, gone)
+    }
+
+    /// The signed-in accounts, in the order they were added.
+    pub fn accounts(&self) -> Vec<String> {
+        let mut accounts: Vec<String> = Vec::new();
+        for google in self.calendars.iter().filter_map(|c| c.google.as_ref()) {
+            if !accounts.contains(&google.account) {
+                accounts.push(google.account.clone());
+            }
+        }
+        accounts
+    }
+}
+
+/// The calendar a secret address belongs to:
+/// `https://calendar.google.com/calendar/ical/me%40gmail.com/private-…/basic.ics`
+fn secret_address_of(url: &str) -> Option<String> {
+    let (_, path) = url.split_once("calendar.google.com/calendar/ical/")?;
+    Some(decode(path.split('/').next()?))
 }
 
 /// Month first is an American habit.
@@ -152,6 +262,21 @@ impl Paths {
     /// The last good copy of a calendar.
     pub fn cached(&self, id: &str) -> PathBuf {
         self.cache.join(format!("{id}.ics"))
+    }
+
+    /// The same for a calendar of a signed-in account.
+    pub fn cached_events(&self, id: &str) -> PathBuf {
+        self.cache.join(format!("{id}.json"))
+    }
+
+    /// The tokens of signed-in accounts.
+    pub fn accounts(&self) -> PathBuf {
+        self.data.join("google.json")
+    }
+
+    /// For people who build nextup themselves. See the README.
+    pub fn google_client(&self) -> PathBuf {
+        self.config.join("google-client.json")
     }
 
     pub fn load(&self) -> io::Result<Config> {
@@ -228,10 +353,92 @@ mod tests {
             url: "https://calendar.google.com/calendar/ical/x/private-y/basic.ics".into(),
             color: 0,
             hidden: false,
+            google: None,
         });
         assert_eq!(config.save_to(), SaveTo::Google);
+
+        // Signing in replaces the browser, whatever was chosen before.
+        let calendar = |id: &str, primary: bool, writable: bool| Source {
+            id: id.into(),
+            name: id.into(),
+            url: String::new(),
+            color: 0,
+            hidden: false,
+            google: Some(InAccount {
+                account: "me@example.com".into(),
+                calendar: id.into(),
+                writable,
+                primary,
+            }),
+        };
+        config.calendars.push(calendar("holidays", false, false));
+        config.calendars.push(calendar("team", false, true));
+        assert_eq!(config.save_to(), SaveTo::Google);
+        config.calendars.push(calendar("me", true, true));
+        let me = SaveTo::Calendar("me".into());
+        assert_eq!(config.save_to(), me);
+        config.save_to = Some(SaveTo::Google);
+        assert_eq!(config.save_to(), me);
+        config.save_to = Some(SaveTo::Calendar("team".into()));
+        assert_eq!(config.save_to(), SaveTo::Calendar("team".into()));
+        assert_eq!(config.accounts(), ["me@example.com"]);
+        let kept = serde_json::to_string(&config).unwrap();
+        assert_eq!(serde_json::from_str::<Config>(&kept).unwrap(), config);
+
+        // A calendar that is gone or read-only now cannot be the place.
+        config.save_to = Some(SaveTo::Calendar("holidays".into()));
+        assert_eq!(config.save_to(), me);
         config.save_to = Some(SaveTo::Local);
         assert_eq!(config.save_to(), SaveTo::Local);
+    }
+
+    #[test]
+    fn signing_in_brings_the_calendars_of_the_account() {
+        let listed = |id: &str, role: &str| Listed {
+            id: id.into(),
+            summary: format!("Name of {id}"),
+            access_role: role.into(),
+            background_color: "#ff0000".into(),
+            ..Listed::default()
+        };
+        let mut config = Config::default();
+        let secret =
+            "https://calendar.google.com/calendar/ical/me%40example.com/private-x/basic.ics";
+        let feed = |id: &str, url: &str| Source {
+            id: id.into(),
+            name: "Mine".into(),
+            url: url.into(),
+            color: 7,
+            hidden: false,
+            google: None,
+        };
+        config.calendars.push(feed("old", secret));
+        config.calendars.push(feed("football", "https://example.com/football.ics"));
+
+        let holidays = Listed { selected: false, ..listed("holidays", "reader") };
+        let me = Listed { primary: true, selected: true, ..listed("me@example.com", "owner") };
+        let busy = listed("boss", "freeBusyReader");
+        let mut list = vec![holidays, me, busy];
+        assert_eq!(config.adopt("me@example.com", &list, |_| 3), (true, vec![]));
+        assert_eq!(config.adopt("me@example.com", &list, |_| 3), (false, vec![]));
+
+        // The secret address is gone; its color and place stay.
+        assert_eq!(config.calendars.len(), 3);
+        let mine = &config.calendars[0];
+        assert_eq!((mine.id.as_str(), mine.url.as_str(), mine.color), ("old", "", 7));
+        assert_eq!(mine.name, "Name of me@example.com");
+        assert_eq!(config.save_to(), SaveTo::Calendar("old".into()));
+        assert_eq!((config.calendars[2].color, config.calendars[2].hidden), (3, true));
+
+        // Another account does not touch the first one.
+        let id = config.calendars[2].id.clone();
+        config.adopt("work@example.com", &[listed("holidays", "reader")], |_| 0);
+        assert_eq!(config.calendars.len(), 4);
+        list.remove(0);
+        list[0].summary = "Renamed".into();
+        assert_eq!(config.adopt("me@example.com", &list, |_| 3), (true, vec![id]));
+        assert_eq!(config.calendars[0].name, "Renamed");
+        assert_eq!(config.accounts(), ["me@example.com", "work@example.com"]);
     }
 
     #[cfg(unix)]

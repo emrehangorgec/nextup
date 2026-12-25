@@ -18,7 +18,8 @@ Fast, native, open source. One small program, no browser inside.
 - **Understands what you type.** `lunch with Sam tomorrow 12:30 at Luigi's` is an event. So is `yarın 3'te dişçi`.
 - **Opens at once.** The window appears in about 0.1 s, and the last copy of your calendar is there without a connection.
 - **Brings calendars together.** Work, personal, iCloud, Outlook, the football schedule: anything with an iCal address.
-- **Asks for nothing.** No account, no sign-in, no permission to your Google data, no tracking.
+- **Changes your real calendar.** Connect Google Calendar, then drag an event to move it, or add, edit and delete right in the window. Every change comes with an undo.
+- **Keeps to itself.** No server in between, no tracking. You can also use it without signing in at all.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/dark.png">
@@ -45,11 +46,17 @@ Want to look around first? `nextup --demo` opens a made-up week.
 
 ## Connect your calendar
 
-Google gives every calendar a private address. nextup reads that, so there is nothing to sign in to.
+Press **Connect Google Calendar** and sign in on Google's page. nextup asks for two permissions: to see and change your events, and to see the list of your calendars. You can connect several accounts.
+
+Google has not reviewed nextup yet, so its page shows a warning. Choose *Advanced → Go to nextup* to continue. If you would rather not, there is a way without signing in.
+
+### Without signing in
+
+Google gives every calendar a private address. nextup can read that, which needs no permission, and it works for iCloud, Outlook and others too. Events are read-only then.
 
 1. Open [Google Calendar's settings](https://calendar.google.com/calendar/r/settings) and pick your calendar on the left.
 2. Under **Integrate calendar**, copy the **Secret address in iCal format**.
-3. Paste it into nextup.
+3. Choose **Connect without signing in** in nextup and paste it.
 
 Work or school account and no such address? Your administrator has turned it off.
 
@@ -66,7 +73,13 @@ Press `N` and type, or click or drag in the calendar.
 | `salı 14:00 demo` | Tuesday, 14:00 – 15:00 |
 | `her pazartesi 19:00 İngilizce` | repeats every Monday |
 
-`Enter` hands the event to Google Calendar in your browser, filled in, and you press *Save* there. `Shift`+`Enter` keeps it on this computer instead. The private address can only be read, which is why adding to Google takes that extra click. The settings let you swap the two.
+`Enter` adds it to your Google calendar. `Shift`+`Enter` keeps it on this computer instead, and the settings let you swap the two. Without signing in, `Enter` opens the event in Google Calendar in your browser, filled in, and you press *Save* there.
+
+## Changing events
+
+Drag an event to move it, or its lower edge to make it longer. Click it to edit or delete it. The time is typed the same way: `friday 15:00-16:00`, or just `16:30`.
+
+A repeating event can be changed for one date or for all of them. When an event has guests, nextup says so first, because Google emails them about the change. Such events cannot be dragged, so nobody gets an email by accident.
 
 ## Keys
 
@@ -103,9 +116,8 @@ $ nextup add "coffee with Deniz friday 4pm" --local
 
 ## Good to know
 
-- **Your data stays here.** nextup talks to the addresses you add and to nothing else. Anyone who has a calendar's secret address can read that calendar, so nextup keeps it in a file only your user can open and never prints it. If it ever leaks, reset it in Google Calendar's settings.
-- **Events in Google Calendar are read-only.** To change one, open it in Google Calendar. Signing in, for full editing, is the next big step.
-- **nextup checks for changes every five minutes**, and when you come back to the window. How soon a change shows up in the feed is up to Google.
+- **Your data stays here.** nextup talks to Google and to the addresses you add, and to nothing else. What it needs to get into your calendar, the sign-in or the secret address, is in a file only your user can open and is never printed. *Sign out* deletes it and takes the permission back at Google.
+- **nextup checks for changes every five minutes**, and when you come back to the window. Calendars connected by address can take longer: how soon a change shows up there is up to Google.
 - **GNOME** shows tray icons only with the [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/), which Ubuntu includes. Without a tray, closing the window quits nextup, and reminders stop.
 
 ## Contributing
@@ -116,6 +128,14 @@ $ nextup add "coffee with Deniz friday 4pm" --local
 cargo run -- --demo
 cargo test
 ```
+
+Google does not allow the keys for signing in to be part of open source code, so a nextup you build yourself has no **Connect Google Calendar** button until you bring your own. Create a project in the [Google Cloud console](https://console.cloud.google.com), enable the Google Calendar API, create an OAuth client of the type *Desktop app*, and save its JSON file as `google-client.json` in nextup's folder:
+
+| | |
+|---|---|
+| Linux | `~/.config/nextup` |
+| macOS | `~/Library/Application Support/nextup` |
+| Windows | `%APPDATA%\nextup\config` |
 
 A good first contribution: teach quick add your language. It lives in [`quick.rs`](crates/core/src/quick.rs) and [`lang.rs`](crates/core/src/lang.rs), and the tests show what is expected.
 

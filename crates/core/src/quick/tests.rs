@@ -282,6 +282,7 @@ fn several_days() {
             ("trip 24-27 july", "Trip | Sat 24.07.27..27.07.27"),
             ("july 24-27 trip", "Trip | Sat 24.07.27..27.07.27"),
             ("trip 24 - 27 july 2028", "Trip | Mon 24.07.28..27.07.28"),
+            ("trip 30 december - 3 january 2028", "Trip | Thu 30.12.27..03.01.28"),
             ("trip july 28 to august 3", "Trip | Wed 28.07.27..03.08.27"),
             ("ski 30 dec - 2 jan", "Ski | Wed 30.12.26..02.01.27"),
             ("call 9-10 dec 25", "Call | Fri 25.12.26 09:00-10:00"),
@@ -295,4 +296,56 @@ fn several_days() {
             ("tatil 28 temmuz - 3 ağustos", "Tatil | Wed 28.07.27..03.08.27"),
         ],
     );
+}
+
+#[test]
+fn a_new_time_for_an_event() {
+    let at = |text: &str| -> NaiveDateTime { text.parse().unwrap() };
+    let was =
+        Span { start: at("2026-12-29T15:00:00"), end: at("2026-12-29T15:45:00"), all_day: false };
+    let moved = |text: &str| {
+        let (span, rest) = reschedule(text, &was, at(NOW), Options::default())?;
+        let format = if span.all_day { "%a %d" } else { "%a %d %H:%M" };
+        let times = format!("{} - {}", span.start.format(format), span.end.format(format));
+        Some(if rest.is_empty() { times } else { format!("{times} ? {rest}") })
+    };
+    let expected = [
+        ("16:30", Some("Tue 29 16:30 - Tue 29 17:15")),
+        ("9:00", Some("Tue 29 09:00 - Tue 29 09:45")),
+        ("16-18", Some("Tue 29 16:00 - Tue 29 18:00")),
+        ("tomorrow 9:00", Some("Fri 25 09:00 - Fri 25 09:45")),
+        ("30 December 15:00-15:45", Some("Wed 30 15:00 - Wed 30 15:45")),
+        ("30 aralık 15:00", Some("Wed 30 15:00 - Wed 30 15:45")),
+        ("30 December", Some("Wed 30 - Thu 31")),
+        ("30 December 15:00 blah", Some("Wed 30 15:00 - Wed 30 15:45 ? Blah")),
+        ("whenever", None),
+        ("", None),
+        ("every monday 9:00", None),
+    ];
+    for (text, time) in expected {
+        assert_eq!(moved(text).as_deref(), time, "{text}");
+    }
+}
+
+#[test]
+fn a_written_time_reads_back_the_same() {
+    let now: NaiveDateTime = NOW.parse().unwrap();
+    for (start, end, all_day) in [
+        ("2026-12-24T09:00:00", "2026-12-24T09:15:00", false),
+        ("2026-12-24T22:30:00", "2026-12-25T01:00:00", false),
+        ("2026-11-03T15:00:00", "2026-11-03T16:00:00", false),
+        ("2028-02-29T00:00:00", "2028-02-29T00:30:00", false),
+        ("2027-01-02T00:00:00", "2027-01-03T00:00:00", true),
+        ("2026-12-30T00:00:00", "2027-01-04T00:00:00", true),
+        ("2025-05-30T00:00:00", "2025-06-02T00:00:00", true),
+        ("2025-12-30T00:00:00", "2026-01-04T00:00:00", true),
+    ] {
+        let span = Span { start: start.parse().unwrap(), end: end.parse().unwrap(), all_day };
+        for lang in [Lang::En, Lang::Tr] {
+            let text = write_time(&span, now.date(), lang);
+            let options = Options { lang, ..Options::default() };
+            let read = reschedule(&text, &span, now, options);
+            assert_eq!(read, Some((span, String::new())), "{text}");
+        }
+    }
 }

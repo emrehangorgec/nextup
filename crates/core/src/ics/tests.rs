@@ -1,4 +1,5 @@
 use super::*;
+use crate::edit::Span;
 
 const IST: Tz = Tz::Europe__Istanbul;
 
@@ -223,4 +224,52 @@ fn an_old_daily_event_is_still_fast() {
     );
     assert_eq!(all.len(), 7);
     assert!(started.elapsed().as_secs() < 5);
+}
+
+#[test]
+fn local_events_can_be_changed() {
+    let time = |start: &str, end: &str| Span {
+        start: start.parse().unwrap(),
+        end: end.parse().unwrap(),
+        all_day: false,
+    };
+    let event = |uid: &str, rrule: Option<&str>| NewEvent {
+        uid: uid.into(),
+        title: "Old, title".into(),
+        location: "Moda".into(),
+        start: "2026-12-01T09:00:00".parse().unwrap(),
+        end: "2026-12-01T10:00:00".parse().unwrap(),
+        all_day: false,
+        rrule: rrule.map(str::to_string),
+    };
+    let now = utc("2026-12-01T00:00:00Z");
+    let file = append(&empty("x"), &event("once", None), IST, now);
+    let file = append(&file, &event("often", Some("FREQ=DAILY")), IST, now);
+
+    let edit = Edit {
+        title: Some("Yeni; başlık".into()),
+        time: Some(time("2026-12-03T12:00:00", "2026-12-03T12:30:00")),
+        ..Edit::default()
+    };
+    let once = change(&file, "once", utc("2026-12-01T06:00:00Z"), &edit, IST).unwrap();
+    let day = |file: &str, day: &str| {
+        Calendar::parse(file.as_bytes(), IST)
+            .unwrap()
+            .between(utc(&format!("{day}T00:00:00Z")), utc(&format!("{day}T23:00:00Z")))
+    };
+    let moved = day(&once, "2026-12-03").into_iter().find(|o| o.uid == "once").unwrap();
+    assert_eq!((moved.title.as_str(), moved.location.as_str()), ("Yeni; başlık", "Moda"));
+    assert_eq!(starts(&[moved]), ["2026-12-03T09:00Z"]);
+    assert_eq!(once.matches("BEGIN:VEVENT").count(), 2);
+    assert!(day(&once, "2026-12-01").iter().all(|o| o.uid == "often"));
+
+    // All dates of a series move together, seen from another zone too.
+    let berlin = Tz::Europe__Berlin;
+    let edit =
+        Edit { time: Some(time("2026-12-03T09:00:00", "2026-12-03T09:30:00")), ..Edit::default() };
+    let often = change(&file, "often", utc("2026-12-03T06:00:00Z"), &edit, berlin).unwrap();
+    assert!(often.contains("DTSTART;TZID=Europe/Istanbul:20261201T110000"), "{often}");
+    let first = day(&often, "2026-12-01").into_iter().find(|o| o.uid == "often").unwrap();
+    assert_eq!(starts(&[first]), ["2026-12-01T08:00Z"]);
+    assert_eq!(change(&file, "missing", now, &edit, IST), None);
 }

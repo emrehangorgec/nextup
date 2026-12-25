@@ -85,6 +85,7 @@ pub fn fill(store: &mut Store, config: &mut Config, now: NaiveDateTime, lang: La
             url: String::new(),
             color,
             hidden: false,
+            google: None,
         });
     }
 }

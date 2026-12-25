@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# What "Connect Google Calendar" introduces itself with. Google does not allow these in the
+# code of an open source project. Without them everything works except signing in.
+env:
+  NEXTUP_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+  NEXTUP_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+
 jobs:
   linux:
     # The oldest system available, so the program runs on older ones too.

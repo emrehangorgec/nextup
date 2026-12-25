@@ -1,10 +1,12 @@
 //! The card that opens when an event is clicked.
 
-use eframe::egui::{self, Rect, RichText};
+use eframe::egui::{self, Key, Rect, RichText, Ui};
+use nextup_core::edit::{Edit, Span};
+use nextup_core::quick::{Options, reschedule, write_time};
 
 use super::theme::{Palette, medium, semibold};
 use super::{App, button, entry};
-use crate::config::LOCAL;
+use crate::config::{LOCAL, month_first};
 use crate::store::Item;
 
 pub struct Selected {
@@ -12,11 +14,38 @@ pub struct Selected {
     from: Rect,
     /// The click that opened the card must not close it again.
     fresh: bool,
+    mode: Mode,
+}
+
+#[derive(Default)]
+enum Mode {
+    #[default]
+    Look,
+    Edit(Form),
+    /// Which dates to delete, or whether to cancel on everyone.
+    Delete,
+}
+
+struct Form {
+    title: String,
+    when: String,
+    place: String,
+    /// `when` as it was, to notice whether it was touched.
+    was: String,
+    /// Put the cursor in the title on the next frame.
+    fresh: bool,
+}
+
+enum Action {
+    Open(String),
+    Mode(Mode),
+    Save(Edit, bool),
+    Delete(bool),
 }
 
 impl Selected {
     pub fn new(item: Item, from: Rect) -> Selected {
-        Selected { item, from, fresh: true }
+        Selected { item, from, fresh: true, mode: Mode::Look }
     }
 }
 
@@ -25,8 +54,8 @@ const WIDTH: f32 = 300.0;
 pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
     let Some(selected) = &mut app.selected else { return };
     let fresh = std::mem::take(&mut selected.fresh);
+    let mut mode = std::mem::take(&mut selected.mode);
     let (item, from) = (selected.item.clone(), selected.from);
-    let event = &item.event;
 
     // Beside the event, on whichever side has room.
     let screen = ctx.content_rect();
@@ -34,8 +63,7 @@ pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
     let x = if right + WIDTH + 40.0 < screen.right() { right } else { from.left() - WIDTH - 40.0 };
     let at = egui::pos2(x.max(screen.left() + 8.0), from.top().max(screen.top() + 8.0));
 
-    let mut join = false;
-    let mut delete = false;
+    let mut action = None;
     let area = egui::Area::new(egui::Id::unique("details"))
         .order(egui::Order::Foreground)
         .fixed_pos(at)
@@ -43,55 +71,30 @@ pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
         .show(ctx, |ui| {
             entry::frame(palette).show(ui, |ui| {
                 ui.set_width(WIDTH);
-                ui.horizontal(|ui| {
-                    let (dot, _) =
-                        ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 5.0, palette.calendar(item.color));
-                    let title = RichText::new(app.title(event)).font(semibold(15.5));
-                    ui.add(egui::Label::new(title).wrap());
-                });
-                ui.label(RichText::new(span(app, &item)).color(palette.muted));
-                if !event.location.is_empty() && event.join_url.as_deref() != Some(&event.location)
-                {
-                    ui.add(egui::Label::new(&event.location).wrap());
-                }
-                if let Some(url) = &event.join_url {
-                    join = button(ui, palette, &app.join_label(url), true).clicked();
-                }
-                let notes = plain(&event.notes);
-                if !notes.is_empty() {
-                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                        let notes = RichText::new(notes).color(palette.muted).size(12.5);
-                        ui.add(egui::Label::new(notes).wrap());
-                    });
-                }
-                ui.horizontal(|ui| {
-                    let name = if item.source == LOCAL {
-                        app.text.this_computer
-                    } else {
-                        let source = app.config.calendars.iter().find(|c| c.id == item.source);
-                        source.map_or("", |c| c.name.as_str())
-                    };
-                    ui.label(RichText::new(name).font(medium(12.0)).color(palette.faint));
-                    if item.source == LOCAL {
-                        let series = app.store.repeats(&event.uid);
-                        let label = if series { app.text.delete_series } else { app.text.delete };
-                        delete = button(ui, palette, label, false).clicked();
+                action = match &mut mode {
+                    Mode::Edit(form) => edit(app, ui, palette, &item, form),
+                    Mode::Look | Mode::Delete => {
+                        let asking = matches!(mode, Mode::Delete);
+                        look(app, ui, palette, &item, asking)
                     }
-                });
+                };
             });
         });
 
-    if join && let Some(url) = &event.join_url {
-        app.browse(ctx, url);
-    }
-    if delete {
-        app.selected = None;
-        match app.store.remove_local(&event.uid) {
-            Ok(before) => app.offer_undo(app.text.deleted, before),
-            Err(_) => app.say(app.text.could_not_save),
+    match action {
+        Some(Action::Open(url)) => {
+            app.browse(ctx, &url);
         }
-        return;
+        Some(Action::Mode(new)) => mode = new,
+        Some(Action::Save(edit, whole)) => {
+            app.selected = None;
+            return app.change_event(&item, edit, whole, app.text.changed);
+        }
+        Some(Action::Delete(whole)) => {
+            app.selected = None;
+            return app.delete_event(&item, whole);
+        }
+        None => {}
     }
     // A click on the free grid closes it there. This covers the rest of the window.
     let outside = ctx.input(|i| {
@@ -103,7 +106,180 @@ pub fn show(app: &mut App, ctx: &egui::Context, palette: Palette) {
     });
     if outside && !fresh {
         app.selected = None;
+    } else if let Some(selected) = &mut app.selected {
+        selected.mode = mode;
     }
+}
+
+fn look(app: &App, ui: &mut Ui, palette: Palette, item: &Item, asking: bool) -> Option<Action> {
+    let event = &item.event;
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 5.0, palette.calendar(item.color));
+        let title = RichText::new(app.title(event)).font(semibold(15.5));
+        ui.add(egui::Label::new(title).wrap());
+    });
+    ui.label(RichText::new(span(app, item)).color(palette.muted));
+    if !event.location.is_empty() && event.join_url.as_deref() != Some(&event.location) {
+        ui.add(egui::Label::new(&event.location).wrap());
+    }
+    if let Some(url) = &event.join_url
+        && button(ui, palette, &app.join_label(url), true).clicked()
+    {
+        action = Some(Action::Open(url.clone()));
+    }
+    let notes = plain(&event.notes);
+    if !notes.is_empty() {
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            let notes = RichText::new(notes).color(palette.muted).size(12.5);
+            ui.add(egui::Label::new(notes).wrap());
+        });
+    }
+    let name = if item.source == LOCAL {
+        app.text.this_computer
+    } else {
+        app.config.source(&item.source).map_or("", |c| c.name.as_str())
+    };
+    ui.label(RichText::new(name).font(medium(12.0)).color(palette.faint));
+
+    let remote = event.remote.as_ref();
+    let repeats = app.store.repeats(item);
+    if asking {
+        let editable = app.can_edit(item);
+        if remote.is_some_and(|r| r.guests) {
+            let text = if editable { app.text.cancels_for_all } else { app.text.only_your_copy };
+            small(ui, text, palette.warning);
+        }
+        ui.horizontal_wrapped(|ui| {
+            if remote.is_some()
+                && button(
+                    ui,
+                    palette,
+                    if repeats { app.text.delete_one } else { app.text.delete },
+                    true,
+                )
+                .clicked()
+            {
+                action = Some(Action::Delete(false));
+            }
+            if repeats && button(ui, palette, app.text.delete_series, false).clicked() {
+                action = Some(Action::Delete(true));
+            }
+            if button(ui, palette, app.text.cancel, false).clicked() {
+                action = Some(Action::Mode(Mode::Look));
+            }
+        });
+        return action;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if app.can_edit(item) && button(ui, palette, app.text.edit, false).clicked() {
+            let was = write_time(&Span::of(event, app.zone), app.today(), app.lang);
+            action = Some(Action::Mode(Mode::Edit(Form {
+                title: event.title.clone(),
+                when: was.clone(),
+                place: event.location.clone(),
+                was,
+                fresh: true,
+            })));
+        }
+        let removable = item.source == LOCAL || remote.is_some_and(|r| r.removable);
+        if removable && button(ui, palette, app.text.delete, false).clicked() {
+            let simple = !repeats && !remote.is_some_and(|r| r.guests);
+            action = Some(if simple { Action::Delete(false) } else { Action::Mode(Mode::Delete) });
+        }
+        if let Some(remote) = remote.filter(|r| !r.link.is_empty()) {
+            let label = RichText::new(app.text.open_in_google).size(12.0).color(palette.muted);
+            let link = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+            if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                action = Some(Action::Open(remote.link.clone()));
+            }
+        }
+    });
+    action
+}
+
+fn edit(app: &App, ui: &mut Ui, palette: Palette, item: &Item, form: &mut Form) -> Option<Action> {
+    let mut enter = false;
+    let mut line = |ui: &mut Ui, text: &mut String, hint: &str, focus: bool| {
+        let response = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text(RichText::new(hint).color(palette.faint))
+                .background_color(palette.panel)
+                .margin(egui::Margin::symmetric(10, 7))
+                .char_limit(400)
+                .desired_width(f32::INFINITY),
+        );
+        if focus {
+            response.request_focus();
+        }
+        enter |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    };
+    line(ui, &mut form.title, app.text.title_hint, std::mem::take(&mut form.fresh));
+    line(ui, &mut form.when, app.text.when_hint, false);
+    line(ui, &mut form.place, app.text.place_hint, false);
+
+    let before = Span::of(&item.event, app.zone);
+    let options = Options { lang: app.lang, month_first: month_first(), ..Options::default() };
+    let touched = form.when.trim() != form.was;
+    let time = if touched {
+        reschedule(&form.when, &before, app.local_now(), options)
+    } else {
+        Some((before, String::new()))
+    };
+    // What was understood, in full, while typing.
+    match &time {
+        Some((_, rest)) if !rest.is_empty() => {
+            small(ui, &(app.text.not_understood)(rest), palette.warning);
+        }
+        Some((new, _)) => {
+            let shown = Edit { time: Some(*new), ..Edit::default() }.apply(&item.event, app.zone);
+            let shown = Item { event: shown, ..item.clone() };
+            small(ui, &span(app, &shown), palette.muted);
+        }
+        None => small(ui, &(app.text.not_understood)(form.when.trim()), palette.warning),
+    }
+    if item.event.remote.as_ref().is_some_and(|r| r.guests) {
+        small(ui, app.text.guests_are_told, palette.warning);
+    }
+
+    let time = time.filter(|(_, rest)| rest.is_empty()).map(|(time, _)| time);
+    let new = |text: &str, was: &str| (text.trim() != was).then(|| text.trim().to_string());
+    let edit = Edit {
+        title: new(&form.title, &item.event.title),
+        location: new(&form.place, &item.event.location),
+        time: time.filter(|time| *time != before),
+    };
+    let repeats = app.store.repeats(item);
+    let one = !repeats || item.source != LOCAL;
+    let all = repeats && time.is_some_and(|time| time.fits_series(&before));
+    if repeats && !all && time.is_some() {
+        small(ui, app.text.only_the_time, palette.muted);
+    }
+
+    let mut action = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.add_enabled_ui(time.is_some(), |ui| {
+            let label = if repeats { app.text.save_one } else { app.text.save };
+            if one && button(ui, palette, label, true).clicked() {
+                action = Some(Action::Save(edit.clone(), false));
+            }
+            if all && button(ui, palette, app.text.save_all, !one).clicked() {
+                action = Some(Action::Save(edit.clone(), true));
+            }
+        });
+        if button(ui, palette, app.text.cancel, false).clicked() {
+            action = Some(Action::Mode(Mode::Look));
+        }
+    });
+    if enter && time.is_some() && (one || all) {
+        action = Some(Action::Save(edit, !one));
+    }
+    action
+}
+
+fn small(ui: &mut Ui, text: &str, color: egui::Color32) {
+    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(color)).wrap());
 }
 
 fn span(app: &App, item: &Item) -> String {

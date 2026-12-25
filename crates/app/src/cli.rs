@@ -5,10 +5,12 @@ use std::time::{Duration as StdDuration, SystemTime};
 
 use chrono::{DateTime, Duration, Utc};
 use nextup_core::next::{Phase, focus};
-use nextup_core::{google, join, quick};
+use nextup_core::{join, quick};
 use serde_json::{Value, json};
 
 use crate::config::{self, Config, Paths, SaveTo};
+use crate::google::auth;
+use crate::google::{Change, Google};
 use crate::store::{Item, Store, local_zone};
 use crate::sync::{Client, Problem};
 use crate::system::instance::{self, Request};
@@ -23,7 +25,7 @@ Usage: nextup [command]
   today [--json]      everything on today's calendar
   join                open the link of the current or next meeting
   add \"text\"          add an event: nextup add \"dentist tomorrow at 3\"
-      --google          open it in Google Calendar to confirm
+      --google          put it in Google Calendar
       --local           keep it on this computer
   quick               open the window ready to type an event
 
@@ -77,7 +79,7 @@ fn load() -> Result<(Config, Store), String> {
         if age.is_some_and(|age| age < STALE) {
             continue;
         }
-        let client = client.get_or_insert_with(Client::new);
+        let client = client.get_or_insert_with(|| Client::new(&paths));
         match client.fetch(&paths, source, store.zone) {
             Ok(Some(calendar)) => store.put(&source.id, calendar),
             Ok(None) => {}
@@ -96,6 +98,12 @@ fn explain(problem: Problem) -> &'static str {
         Problem::Server(_) => "the server has a problem",
         Problem::NotACalendar => "the address is not a calendar",
         Problem::BadAddress => "the address is not valid",
+        Problem::SignedOut => "sign in again in the settings of nextup",
+        Problem::PermissionMissing => "a permission is missing, sign in again",
+        Problem::Refused => "Google does not allow this",
+        Problem::Gone => "it is no longer in Google Calendar",
+        Problem::NotSetUp => "the Google Calendar API is not enabled for this copy of nextup",
+        Problem::Disk => "could not write to disk",
     }
 }
 
@@ -197,10 +205,10 @@ fn browse(url: &str) -> Result<(), String> {
 
 fn add(arguments: &[String]) -> Result<ExitCode, String> {
     let mut words = Vec::new();
-    let mut to = None;
+    let (mut to, mut google) = (None, false);
     for argument in arguments {
         match argument.as_str() {
-            "--google" => to = Some(SaveTo::Google),
+            "--google" => google = true,
             "--local" => to = Some(SaveTo::Local),
             word => words.push(word),
         }
@@ -232,8 +240,19 @@ fn add(arguments: &[String]) -> Result<ExitCode, String> {
         ),
     };
     println!("{when}  {}", event.title);
+    if google {
+        to = Some(config.google());
+    }
     match to.unwrap_or_else(|| config.save_to()) {
-        SaveTo::Google => browse(&google::create_url(&event, zone))?,
+        SaveTo::Calendar(id) => {
+            let source = config.source(&id).ok_or("no such calendar")?;
+            let id = auth::random().map_err(|e| e.to_string())?;
+            Google::new(&paths)
+                .apply(source, &Change::Add { id, event }, zone)
+                .map_err(|problem| explain(problem).to_string())?;
+            instance::ask(&paths, Request::Reload);
+        }
+        SaveTo::Google => browse(&nextup_core::google::create_url(&event, zone))?,
         SaveTo::Local => {
             let mut store = Store::open(paths, &config, zone);
             store.add_local(&event).map_err(|e| e.to_string())?;

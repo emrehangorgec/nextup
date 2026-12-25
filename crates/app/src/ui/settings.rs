@@ -7,7 +7,7 @@ use super::theme::{CALENDAR_COLORS, Palette, medium, semibold};
 use super::{App, button, text};
 use crate::config::{SaveTo, Source, Theme, new_id};
 use crate::store::LOCAL_COLOR;
-use crate::sync::address;
+use crate::sync::{Problem, address};
 use crate::{demo, system};
 
 pub const WIDTH: f32 = 340.0;
@@ -17,8 +17,10 @@ pub struct State {
     pub open: bool,
     address: String,
     problem: Option<&'static str>,
-    /// Asked once whether to remove this calendar.
+    /// Asked once whether to remove this calendar, or sign out of this account.
     removing: Option<String>,
+    /// Show how to connect without signing in.
+    by_address: bool,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, palette: Palette) {
@@ -70,9 +72,30 @@ fn calendars(app: &mut App, ui: &mut Ui, palette: Palette) {
 
     let mut changed = false;
     let mut remove = None;
-    for index in 0..app.config.calendars.len() {
-        let source = &mut app.config.calendars[index];
+    let accounts = app.config.accounts();
+    // Accounts with their calendars first, then the single calendars.
+    let mut order: Vec<usize> = (0..app.config.calendars.len()).collect();
+    let place = |index: &usize| {
+        let google = app.config.calendars[*index].google.as_ref()?;
+        accounts.iter().position(|a| *a == google.account)
+    };
+    order.sort_by_key(|index| place(index).unwrap_or(usize::MAX));
+    let mut heading = None;
+    for index in order {
+        let google = app.config.calendars[index].google.clone();
+        let account = google.map(|g| g.account);
+        if account != heading {
+            if let Some(account) = &account {
+                self::account(app, ui, palette, account);
+            } else {
+                ui.add_space(6.0);
+            }
+            heading.clone_from(&account);
+        }
+        // Signing out may just have taken it away.
+        let Some(source) = app.config.calendars.get_mut(index) else { break };
         let id = source.id.clone();
+        let removing = &mut app.settings.removing;
         ui.horizontal(|ui| {
             if swatch(ui, palette, source.color, source.hidden, &source.name).clicked() {
                 source.hidden = !source.hidden;
@@ -81,17 +104,13 @@ fn calendars(app: &mut App, ui: &mut Ui, palette: Palette) {
             let name = if source.name.is_empty() { "…" } else { &source.name };
             let color = if source.hidden { palette.faint } else { palette.text };
             ui.add(egui::Label::new(RichText::new(name).color(color)).truncate());
+            if account.is_some() {
+                // Which calendars an account has is up to Google Calendar.
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let sure = app.settings.removing.as_deref() == Some(&id);
-                let label = if sure { app.text.really_remove } else { app.text.remove };
-                let color = if sure { palette.accent } else { palette.muted };
-                let label = RichText::new(label).size(12.0).color(color);
-                if ui.add(egui::Button::new(label).frame(false)).clicked() {
-                    if sure {
-                        remove = Some(id.clone());
-                    } else {
-                        app.settings.removing = Some(id.clone());
-                    }
+                if ask_twice(removing, ui, palette, &id, app.text.remove, app.text.really_remove) {
+                    remove = Some(id.clone());
                 }
             });
         });
@@ -121,6 +140,8 @@ fn calendars(app: &mut App, ui: &mut Ui, palette: Palette) {
     if changed {
         let ctx = ui.ctx().clone();
         app.config_changed(&ctx);
+        // Hidden calendars of an account are not kept up to date.
+        app.sources_changed();
     }
 
     ui.add_space(8.0);
@@ -131,9 +152,101 @@ fn calendars(app: &mut App, ui: &mut Ui, palette: Palette) {
         }
         return;
     }
-    ui.label(RichText::new(app.text.add_calendar).font(medium(13.0)));
+    if !app.can_sign_in {
+        ui.label(RichText::new(app.text.add_calendar).font(medium(13.0)));
+        steps(app, ui, palette);
+        address_field(app, ui, palette, ui.available_width());
+        return;
+    }
+    let first = accounts.is_empty();
+    google(app, ui, palette, first);
+    by_address(app, ui, palette, ui.available_width());
+}
+
+/// The address of an account, and the way out.
+fn account(app: &mut App, ui: &mut Ui, palette: Palette, account: &str) {
+    ui.add_space(4.0);
+    let mut sign_out = false;
+    let removing = &mut app.settings.removing;
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            sign_out = ask_twice(removing, ui, palette, account, app.text.sign_out, app.text.sure);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let name = RichText::new(account).font(medium(12.5)).color(palette.muted);
+                ui.add(egui::Label::new(name).truncate());
+            });
+        });
+    });
+    if let Some(problem) = app.problems.get(account).copied() {
+        note(ui, text::problem(app.lang, problem), palette.warning);
+        if matches!(problem, Problem::SignedOut | Problem::PermissionMissing)
+            && app.can_sign_in
+            && button(ui, palette, app.text.sign_in_again, true).clicked()
+        {
+            app.sign_in(&ui.ctx().clone(), Some(account));
+        }
+    }
+    if sign_out {
+        app.settings.removing = None;
+        app.sign_out(&ui.ctx().clone(), account);
+    }
+}
+
+/// A quiet button that wants to be clicked twice.
+fn ask_twice(
+    asked: &mut Option<String>,
+    ui: &mut Ui,
+    palette: Palette,
+    what: &str,
+    label: &str,
+    really: &str,
+) -> bool {
+    let sure = asked.as_deref() == Some(what);
+    let color = if sure { palette.accent } else { palette.muted };
+    let label = RichText::new(if sure { really } else { label }).size(12.0).color(color);
+    let clicked = ui.add(egui::Button::new(label).frame(false)).clicked();
+    if clicked && !sure {
+        *asked = Some(what.to_string());
+    }
+    clicked && sure
+}
+
+/// The button that opens Google's page, and what to expect there.
+fn google(app: &mut App, ui: &mut Ui, palette: Palette, first: bool) {
+    if app.signing_in.is_some() {
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(16.0).color(palette.accent));
+            ui.label(RichText::new(app.text.continue_in_browser).font(medium(13.0)));
+            if button(ui, palette, app.text.cancel, false).clicked() {
+                app.give_up_signing_in();
+            }
+        });
+        note(ui, app.text.not_reviewed, palette.muted);
+        return;
+    }
+    let label = if first { app.text.connect } else { app.text.another_account };
+    if button(ui, palette, label, first).clicked() {
+        app.sign_in(&ui.ctx().clone(), None);
+    }
+    if first {
+        note(ui, app.text.what_google_asks, palette.muted);
+    }
+}
+
+/// The way that needs no permission, folded away.
+fn by_address(app: &mut App, ui: &mut Ui, palette: Palette, width: f32) {
+    ui.add_space(4.0);
+    if !app.settings.by_address {
+        let label = RichText::new(app.text.without_signing_in).size(12.5).color(palette.accent);
+        let link = ui.add(egui::Label::new(label).sense(Sense::click()));
+        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.settings.by_address = true;
+        }
+        return;
+    }
+    ui.label(RichText::new(app.text.by_address).font(medium(13.0)));
     steps(app, ui, palette);
-    address_field(app, ui, palette, ui.available_width());
+    address_field(app, ui, palette, width);
 }
 
 fn steps(app: &App, ui: &mut Ui, palette: Palette) {
@@ -196,6 +309,7 @@ fn add(app: &mut App, ctx: &egui::Context) {
             url,
             color: free,
             hidden: false,
+            google: None,
         });
         app.config_changed(ctx);
         app.sources_changed();
@@ -256,9 +370,19 @@ fn preferences(app: &mut App, ui: &mut Ui, palette: Palette) {
     let mut set = |yes: bool| changed |= yes;
 
     let google = if app.lang == Lang::Tr { "Google Takvim" } else { "Google Calendar" };
-    let places = [(SaveTo::Google, google), (SaveTo::Local, t.this_computer)];
-    if let Some(to) = choose(ui, palette, t.new_events, app.config.save_to(), &places) {
-        app.config.save_to = Some(to);
+    let mut places: Vec<(SaveTo, String)> = app
+        .config
+        .writable()
+        .map(|c| (SaveTo::Calendar(c.id.clone()), super::shorten(&c.name, 28)))
+        .collect();
+    if places.is_empty() {
+        places.push((SaveTo::Google, google.into()));
+    }
+    places.push((SaveTo::Local, t.this_computer.into()));
+    let places: Vec<(&SaveTo, &str)> =
+        places.iter().map(|(to, name)| (to, name.as_str())).collect();
+    if let Some(to) = choose(ui, palette, t.new_events, &app.config.save_to(), &places) {
+        app.config.save_to = Some(to.clone());
         set(true);
     }
 
@@ -340,12 +464,19 @@ pub fn welcome(app: &mut App, ui: &mut Ui, palette: Palette) {
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.label(RichText::new(app.text.welcome).font(semibold(26.0)));
-                let more = RichText::new(app.text.welcome_more).color(palette.muted).size(14.0);
-                ui.add(egui::Label::new(more).wrap());
-                ui.add_space(12.0);
-                steps(app, ui, palette);
-                ui.add_space(6.0);
-                address_field(app, ui, palette, width - 20.0);
+                if app.can_sign_in {
+                    ui.add_space(6.0);
+                    google(app, ui, palette, true);
+                    ui.add_space(8.0);
+                    by_address(app, ui, palette, width - 20.0);
+                } else {
+                    let more = RichText::new(app.text.welcome_more).color(palette.muted).size(14.0);
+                    ui.add(egui::Label::new(more).wrap());
+                    ui.add_space(12.0);
+                    steps(app, ui, palette);
+                    ui.add_space(6.0);
+                    address_field(app, ui, palette, width - 20.0);
+                }
                 ui.add_space(10.0);
                 let label = RichText::new(app.text.look_around).color(palette.accent);
                 let link = ui.add(egui::Label::new(label).sense(Sense::click()));

@@ -4,6 +4,7 @@
 //! Nothing here does I/O or looks at the clock. Callers pass bytes and times in,
 //! which is what makes it testable.
 
+pub mod edit;
 pub mod google;
 pub mod ics;
 pub mod join;
@@ -29,6 +30,23 @@ pub struct Occurrence {
     /// dates must not shift when the viewer is in another time zone.
     pub all_day: Option<(NaiveDate, NaiveDate)>,
     pub join_url: Option<String>,
+    /// Set for events that came through a Google account, and so can be changed.
+    pub remote: Option<Remote>,
+}
+
+/// What it takes to change an event in Google Calendar, and what is allowed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remote {
+    pub id: String,
+    /// The repeating event this belongs to. The same as `id`, unless this date was
+    /// changed on its own before.
+    pub series: Option<String>,
+    /// The event's page in Google Calendar.
+    pub link: String,
+    pub editable: bool,
+    pub removable: bool,
+    /// Other people see changes, and get an email about them.
+    pub guests: bool,
 }
 
 impl Occurrence {

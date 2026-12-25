@@ -6,18 +6,19 @@ use std::collections::HashSet;
 use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
-use crate::{Occurrence, join, tz};
+use crate::edit::{Edit, shift};
+use crate::{Occurrence, Remote, join, tz};
 
 /// A start or end as written in the file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum When {
+pub(crate) enum When {
     Date(NaiveDate),
     /// The instant, and the zone whose clock repeating events follow.
     Time(DateTime<Utc>, Tz),
 }
 
 impl When {
-    fn instant(self) -> DateTime<Utc> {
+    pub(crate) fn instant(self) -> DateTime<Utc> {
         match self {
             When::Date(date) => Utc.from_utc_datetime(&date.and_time(Default::default())),
             When::Time(instant, _) => instant,
@@ -26,19 +27,55 @@ impl When {
 }
 
 #[derive(Clone, Debug)]
-struct Entry {
-    uid: String,
-    title: String,
-    location: String,
-    notes: String,
-    join_url: Option<String>,
-    start: When,
-    length: Duration,
+pub(crate) struct Entry {
+    pub uid: String,
+    pub title: String,
+    pub location: String,
+    pub notes: String,
+    pub join_url: Option<String>,
+    pub start: When,
+    pub length: Duration,
+    pub repeat: Repeat,
+    pub replaces: Option<When>,
+    pub hidden: bool,
+    pub remote: Option<Remote>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Repeat {
     rrule: Option<String>,
     rdates: Vec<When>,
     exdates: Vec<When>,
-    replaces: Option<When>,
-    hidden: bool,
+}
+
+impl Repeat {
+    fn read(properties: &[&Property], zone: Tz) -> Repeat {
+        let dates = |name: &str| -> Vec<When> {
+            properties
+                .iter()
+                .filter(|p| p.name == name)
+                .flat_map(|p| {
+                    p.value.split(',').filter_map(|value| parse_when(value, p.param("TZID"), zone))
+                })
+                .collect()
+        };
+        let rrule = properties.iter().find(|p| p.name == "RRULE");
+        Repeat {
+            rrule: rrule.map(|p| p.value.trim().to_string()).filter(|r| !r.is_empty()),
+            rdates: dates("RDATE"),
+            exdates: dates("EXDATE"),
+        }
+    }
+
+    /// From lines such as `RRULE:FREQ=WEEKLY`.
+    pub fn from_lines(lines: &[String], zone: Tz) -> Repeat {
+        let properties: Vec<Property> = lines.iter().filter_map(|l| parse_property(l)).collect();
+        Repeat::read(&properties.iter().collect::<Vec<_>>(), zone)
+    }
+
+    pub fn happens_once(&self) -> bool {
+        self.rrule.is_none() && self.rdates.is_empty()
+    }
 }
 
 /// A parsed calendar. Expanding it into occurrences is a separate step, because the
@@ -46,7 +83,7 @@ struct Entry {
 #[derive(Clone, Debug, Default)]
 pub struct Calendar {
     pub name: Option<String>,
-    entries: Vec<Entry>,
+    pub(crate) entries: Vec<Entry>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -139,7 +176,7 @@ impl Calendar {
 
     /// Whether the event with this UID happens more than once.
     pub fn repeats(&self, uid: &str) -> bool {
-        self.entries.iter().any(|e| e.uid == uid && (e.rrule.is_some() || !e.rdates.is_empty()))
+        self.entries.iter().any(|e| e.uid == uid && !e.repeat.happens_once())
     }
 
     /// Every occurrence that overlaps `from..to`, sorted by start.
@@ -178,28 +215,13 @@ impl Entry {
     fn read(properties: &[&Property], zone: Tz, owner: Option<&str>) -> Option<Entry> {
         let get = |name: &str| properties.iter().find(|p| p.name == name);
         let text = |name: &str| get(name).map(|p| unescape(p.value)).unwrap_or_default();
-        let dates = |name: &str| -> Vec<When> {
-            properties
-                .iter()
-                .filter(|p| p.name == name)
-                .flat_map(|p| {
-                    p.value.split(',').filter_map(|value| parse_when(value, p.param("TZID"), zone))
-                })
-                .collect()
-        };
         let when = |name: &str| get(name).and_then(|p| parse_when(p.value, p.param("TZID"), zone));
 
         let start = when("DTSTART")?;
         let length = match (when("DTEND"), get("DURATION").and_then(|p| parse_duration(p.value))) {
             (Some(end), _) => end.instant() - start.instant(),
             (None, Some(length)) => length,
-            (None, None) if matches!(start, When::Date(_)) => Duration::days(1),
             (None, None) => Duration::zero(),
-        }
-        .max(Duration::zero());
-        let length = match start {
-            When::Date(_) => length.max(Duration::days(1)),
-            When::Time(..) => length,
         };
 
         let location = text("LOCATION");
@@ -237,33 +259,33 @@ impl Entry {
             notes: notes.trim().to_string(),
             join_url,
             start,
-            length,
-            rrule: get("RRULE").map(|p| p.value.trim().to_string()).filter(|r| !r.is_empty()),
-            rdates: dates("RDATE"),
-            exdates: dates("EXDATE"),
+            length: sensible(start, length),
+            repeat: Repeat::read(properties, zone),
             replaces: when("RECURRENCE-ID"),
             hidden: declined || cancelled,
+            remote: None,
         })
     }
 
     /// Start times that could matter for `from..to`.
     fn starts(&self, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<When> {
         // A replacement stands for a single date, even if it repeats the series' rule.
-        if self.replaces.is_some() || (self.rrule.is_none() && self.rdates.is_empty()) {
+        if self.replaces.is_some() || self.repeat.happens_once() {
             return vec![self.start];
         }
-        let mut starts = match &self.rrule {
-            Some(rule) => self.repeat(rule, from, to),
+        let mut starts = match &self.repeat.rrule {
+            Some(rule) => self.follow(rule, from, to),
             None => vec![self.start],
         };
-        starts.extend(&self.rdates);
-        let excluded: HashSet<DateTime<Utc>> = self.exdates.iter().map(|d| d.instant()).collect();
+        starts.extend(&self.repeat.rdates);
+        let excluded: HashSet<DateTime<Utc>> =
+            self.repeat.exdates.iter().map(|d| d.instant()).collect();
         let mut seen = HashSet::new();
         starts.retain(|s| !excluded.contains(&s.instant()) && seen.insert(s.instant()));
         starts
     }
 
-    fn repeat(&self, rule: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<When> {
+    fn follow(&self, rule: &str, from: DateTime<Utc>, to: DateTime<Utc>) -> Vec<When> {
         // All-day events repeat on dates, so they are counted in UTC, which has no
         // clock changes to trip over.
         let zone = match self.start {
@@ -309,8 +331,14 @@ impl Entry {
                 When::Time(..) => None,
             },
             join_url: self.join_url.clone(),
+            remote: self.remote.clone(),
         }
     }
+}
+
+/// Never negative, and at least a day for a whole day.
+pub(crate) fn sensible(start: When, length: Duration) -> Duration {
+    length.max(if matches!(start, When::Date(_)) { Duration::days(1) } else { Duration::zero() })
 }
 
 /// Joins continuation lines. Done on bytes, because some programs fold in the middle of
@@ -481,22 +509,22 @@ pub fn empty(name: &str) -> String {
     )
 }
 
+fn written(at: NaiveDateTime, all_day: bool, zone: Tz) -> String {
+    if all_day {
+        format!(";VALUE=DATE:{}", at.format("%Y%m%d"))
+    } else {
+        format!(";TZID={}:{}", zone.name(), at.format("%Y%m%dT%H%M%S"))
+    }
+}
+
 /// Returns `file` with the event added at the end.
 pub fn append(file: &str, event: &NewEvent, zone: Tz, now: DateTime<Utc>) -> String {
-    let (start, end) = if event.all_day {
-        let date = |d: NaiveDateTime| format!(";VALUE=DATE:{}", d.format("%Y%m%d"));
-        (date(event.start), date(event.end))
-    } else {
-        let time =
-            |d: NaiveDateTime| format!(";TZID={}:{}", zone.name(), d.format("%Y%m%dT%H%M%S"));
-        (time(event.start), time(event.end))
-    };
     let mut lines = vec![
         "BEGIN:VEVENT".to_string(),
         format!("UID:{}", event.uid),
         format!("DTSTAMP:{}", now.format("%Y%m%dT%H%M%SZ")),
-        format!("DTSTART{start}"),
-        format!("DTEND{end}"),
+        format!("DTSTART{}", written(event.start, event.all_day, zone)),
+        format!("DTEND{}", written(event.end, event.all_day, zone)),
         format!("SUMMARY:{}", escape(&event.title)),
     ];
     if !event.location.is_empty() {
@@ -514,6 +542,46 @@ pub fn append(file: &str, event: &NewEvent, zone: Tz, now: DateTime<Utc>) -> Str
 
 /// Returns `file` without the events that have this UID.
 pub fn remove(file: &str, uid: &str) -> String {
+    rewrite(file, uid, |_| String::new())
+}
+
+/// Returns `file` with the event changed. `was` is when the date that was edited starts;
+/// a repeating event changes on all its dates. `None` if that is not possible.
+pub fn change(file: &str, uid: &str, was: DateTime<Utc>, edit: &Edit, zone: Tz) -> Option<String> {
+    let calendar = Calendar::parse(file.as_bytes(), zone).ok()?;
+    let entry = calendar.entries.iter().find(|e| e.uid == uid)?;
+    let mut new = Vec::new();
+    if let Some(title) = &edit.title {
+        new.push(format!("SUMMARY:{}", escape(title)));
+    }
+    if let Some(location) = &edit.location {
+        new.push(format!("LOCATION:{}", escape(location)));
+    }
+    if let Some(span) = &edit.time {
+        let (span, zone) = if entry.repeat.happens_once() {
+            (*span, zone)
+        } else {
+            shift(entry.start, was, span, zone)?
+        };
+        new.push(format!("DTSTART{}", written(span.start, span.all_day, zone)));
+        new.push(format!("DTEND{}", written(span.end, span.all_day, zone)));
+    }
+    let replaced: Vec<&str> = new.iter().filter_map(|l| l.split([':', ';']).next()).collect();
+    Some(rewrite(file, uid, |block| {
+        let kept = unfold(block.as_bytes());
+        let kept = kept.lines().filter(|line| {
+            let name = parse_property(line).map(|p| p.name).unwrap_or_default();
+            !replaced.contains(&name.as_str())
+                && !(name == "DURATION" && edit.time.is_some())
+                && !line.starts_with("END:VEVENT")
+        });
+        let new = new.iter().map(String::as_str).chain(["END:VEVENT"]);
+        kept.chain(new).map(fold).collect()
+    }))
+}
+
+/// Replaces the events that have this UID with what `new` makes of them.
+fn rewrite(file: &str, uid: &str, new: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(file.len());
     let mut rest = file;
     while let Some(begin) = rest.find("BEGIN:VEVENT") {
@@ -526,7 +594,9 @@ pub fn remove(file: &str, uid: &str) -> String {
             .lines()
             .filter_map(parse_property)
             .any(|p| p.name == "UID" && p.value.trim() == uid);
-        if !same {
+        if same {
+            out.push_str(&new(block));
+        } else {
             out.push_str(block);
         }
         rest = &rest[end..];

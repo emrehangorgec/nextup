@@ -2049,6 +2049,7 @@ name = "nextup"
 version = "0.1.0"
 dependencies = [
  "auto-launch",
+ "base64",
  "chrono",
  "chrono-tz",
  "directories",
@@ -2059,6 +2060,7 @@ dependencies = [
  "notify-rust",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -2079,6 +2081,7 @@ dependencies = [
  "chrono-tz",
  "rrule",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

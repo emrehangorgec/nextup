@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 
+use crate::edit::Span;
 use crate::lang::Lang;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub struct Parsed {
     pub end: NaiveDateTime,
     pub all_day: bool,
     pub rrule: Option<String>,
+    /// Whether the text says which day.
+    pub dated: bool,
     /// Byte ranges of the input that were understood, for highlighting.
     pub spans: Vec<Range<usize>>,
 }
@@ -102,7 +105,54 @@ pub fn parse(text: &str, now: NaiveDateTime, options: Options) -> Parsed {
     let title = title(text, &tokens, options.lang);
     let spans = merge(text, &tokens);
     let (start, end, all_day) = settle(&found, now, options);
-    Parsed { title, location, start, end, all_day, rrule: found.rrule, spans }
+    let dated = found.date.is_some() || found.instant.is_some();
+    Parsed { title, location, start, end, all_day, rrule: found.rrule, dated, spans }
+}
+
+/// Understands `text` as a new time for an event that was at `was`: "friday", "16:00",
+/// "24 December 15:00-17:00". Also returns the words that mean nothing. `None` if there
+/// is no time in it at all.
+pub fn reschedule(
+    text: &str,
+    was: &Span,
+    now: NaiveDateTime,
+    options: Options,
+) -> Option<(Span, String)> {
+    // It keeps its length unless the text says otherwise.
+    let minutes = if was.all_day { 60 } else { (was.end - was.start).num_minutes() };
+    let options = Options { default_minutes: minutes, ..options };
+    let mut parsed = parse(text, now, options);
+    if !parsed.dated {
+        // "16:00" is about the same day, not about the next time it is four o'clock.
+        let day = write_day(was.start.date(), now.date(), options.lang);
+        parsed = parse(&format!("{day} {text}"), now, options);
+        if parsed.all_day {
+            return None;
+        }
+    }
+    if parsed.rrule.is_some() {
+        return None;
+    }
+    let span = Span { start: parsed.start, end: parsed.end, all_day: parsed.all_day };
+    Some((span, format!("{} {}", parsed.title, parsed.location).trim().to_string()))
+}
+
+fn write_day(date: NaiveDate, today: NaiveDate, lang: Lang) -> String {
+    let text = format!("{} {}", date.day(), lang.month(date.month()));
+    // Without a year, a day means the next one with that name.
+    let near = (0..300).contains(&(date - today).num_days());
+    if near { text } else { format!("{text} {}", date.year()) }
+}
+
+/// Writes a time the way `reschedule` reads it.
+pub fn write_time(span: &Span, today: NaiveDate, lang: Lang) -> String {
+    let day = |date: NaiveDate| write_day(date, today, lang);
+    let first = span.start.date();
+    if span.all_day {
+        let last = span.end.date() - Duration::days(1);
+        return if last > first { format!("{} - {}", day(first), day(last)) } else { day(first) };
+    }
+    format!("{} {}-{}", day(first), span.start.format("%H:%M"), span.end.format("%H:%M"))
 }
 
 fn settle(
@@ -774,6 +824,11 @@ fn date_range(tokens: &[Token], at: usize, today: NaiveDate) -> Option<(NaiveDat
     };
     let dash = |i: usize| word(tokens, i) == "-";
     let joined = |i: usize| dash(i) || matches!(word(tokens, i), "to" | "until" | "till");
+    let year =
+        |i: usize| number(word(tokens, i)).filter(|y| (2000..2200).contains(y)).map(|y| y as i32);
+    // "30 december 2026 - 3 january 2027": the first year, and what comes after it.
+    let own_year = year(at + 2);
+    let then = at + 2 + usize::from(own_year.is_some());
 
     // First and last day, each with its month, and the number of words.
     let ((from, from_month), (to, to_month), count) =
@@ -787,9 +842,9 @@ fn date_range(tokens: &[Token], at: usize, today: NaiveDate) -> Option<(NaiveDat
         {
             ((a, m), (b, m), 4)
         } else if let (Some(a), Some(m), true, Some(b), Some(n)) =
-            (day(at), month(at + 1), joined(at + 2), day(at + 3), month(at + 4))
+            (day(at), month(at + 1), joined(then), day(then + 1), month(then + 2))
         {
-            ((a, m), (b, n), 5)
+            ((a, m), (b, n), then + 3 - at)
         } else if let (Some(m), Some(a), true, Some(n), Some(b)) =
             (month(at), day(at + 1), joined(at + 2), month(at + 3), day(at + 4))
         {
@@ -797,13 +852,17 @@ fn date_range(tokens: &[Token], at: usize, today: NaiveDate) -> Option<(NaiveDat
         } else {
             return None;
         };
-    let year =
-        number(word(tokens, at + count)).filter(|y| (2000..2200).contains(y)).map(|y| y as i32);
-    let start = future_date(today, year, from_month, from)?;
+    let last_year = year(at + count);
+    let start = match (own_year, last_year) {
+        (None, Some(last)) if from_month > to_month => {
+            NaiveDate::from_ymd_opt(last - 1, from_month, from)?
+        }
+        (own, last) => future_date(today, own.or(last), from_month, from)?,
+    };
     let end = future_date(start, None, to_month, to)?;
     let days = (end - start).num_days() + 1;
     // Half a year is more likely a misreading than a holiday.
-    (days <= 180).then_some((start, days, count + usize::from(year.is_some())))
+    (days <= 180).then_some((start, days, count + usize::from(last_year.is_some())))
 }
 
 /// Without a year, the next time that date comes around.

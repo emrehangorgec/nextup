@@ -1,19 +1,22 @@
-//! Fetching calendars in the background.
+//! Fetching calendars in the background, and sending changes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::time::{Duration, Instant};
 
 use chrono_tz::Tz;
+use nextup_core::google::Listed;
 use nextup_core::ics::Calendar;
 
 use crate::config::{Paths, Source, write_private};
+use crate::google::auth::{Answer, Refusal};
+use crate::google::{Change, Google};
 use crate::store::local_zone;
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
 /// Twenty years of a busy life is a few megabytes.
-const LARGEST: u64 = 64 * 1024 * 1024;
+pub const LARGEST: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -26,88 +29,208 @@ pub enum Problem {
     /// Something came back, but not a calendar.
     NotACalendar,
     BadAddress,
+    /// Google wants the account's owner to sign in again.
+    SignedOut,
+    /// Not everything nextup needs was allowed.
+    PermissionMissing,
+    /// Google does not allow this change.
+    Refused,
+    /// The event or the calendar does not exist any more.
+    Gone,
+    /// Whoever built this copy has not turned on the calendar API for it.
+    NotSetUp,
+    /// The sign-in could not be saved.
+    Disk,
 }
 
 pub enum Command {
     Sources(Vec<Source>),
     Now,
+    /// The browser came back from Google's page.
+    SignIn(Result<Answer, Refusal>),
+    SignOut(String),
+    /// `ticket` comes back in the report.
+    Change {
+        ticket: u64,
+        source: Source,
+        change: Box<Change>,
+    },
 }
 
 pub enum Report {
     Started,
-    Loaded { id: String, calendar: Calendar },
-    Unchanged { id: String },
-    Failed { id: String, problem: Problem },
+    Loaded {
+        id: String,
+        calendar: Calendar,
+    },
+    Unchanged {
+        id: String,
+    },
+    /// `id` is a calendar, or an account whose calendars cannot be reached.
+    Failed {
+        id: String,
+        problem: Problem,
+    },
     Finished,
+    /// The account and its calendars. `Err(None)` when nobody came back.
+    SignedIn(Result<(String, Vec<Listed>), Option<Problem>>),
+    /// What the account's list of calendars looks like now.
+    Calendars {
+        account: String,
+        list: Vec<Listed>,
+    },
+    Changed {
+        ticket: u64,
+        id: String,
+        result: Result<Calendar, Problem>,
+    },
+}
+
+enum Job {
+    List(String),
+    Fetch(Source),
 }
 
 /// Runs until the command channel closes. `notify` is called after every report.
 pub fn run(paths: Paths, commands: Receiver<Command>, reports: Sender<Report>, notify: impl Fn()) {
-    let mut client = Client::new();
-    let mut sources = Vec::new();
+    let send = |report| {
+        let _ = reports.send(report);
+        notify();
+    };
+    let mut client = Client::new(&paths);
+    let mut sources: Vec<Source> = Vec::new();
+    let mut jobs: VecDeque<Job> = VecDeque::new();
+    let mut next = Instant::now() + EVERY;
     loop {
-        match commands.recv_timeout(EVERY) {
-            Ok(Command::Sources(new)) => sources = new,
-            Ok(Command::Now) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
-        }
-        // Several requests in a row need one answer.
-        for command in commands.try_iter() {
-            if let Command::Sources(new) = command {
-                sources = new;
+        // Commands go first. A change should not wait for ten calendars to be fetched.
+        let command = if jobs.is_empty() {
+            match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(command) => Some(command),
+                Err(RecvTimeoutError::Timeout) => Some(Command::Now),
+                Err(RecvTimeoutError::Disconnected) => return,
             }
-        }
-        if sources.is_empty() {
-            continue;
-        }
-        let send = |report| {
-            let sent = reports.send(report).is_ok();
-            notify();
-            sent
+        } else {
+            match commands.try_recv() {
+                Ok(command) => Some(command),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => return,
+            }
         };
-        if !send(Report::Started) {
-            return;
-        }
         // Asked every time, because laptops travel.
         let zone = local_zone();
-        for source in &sources {
-            let id = source.id.clone();
-            send(match client.fetch(&paths, source, zone) {
-                Ok(Some(calendar)) => Report::Loaded { id, calendar },
-                Ok(None) => Report::Unchanged { id },
-                Err(problem) => Report::Failed { id, problem },
-            });
+        match command {
+            Some(command @ (Command::Sources(_) | Command::Now)) => {
+                if let Command::Sources(new) = command {
+                    sources = new;
+                }
+                next = Instant::now() + EVERY;
+                jobs = round(&sources);
+                if !jobs.is_empty() {
+                    send(Report::Started);
+                }
+            }
+            Some(Command::SignIn(answer)) => send(Report::SignedIn(match answer {
+                Ok(answer) => client.google.sign_in(&answer).map_err(Some),
+                Err(Refusal::Denied) => Err(Some(Problem::PermissionMissing)),
+                Err(Refusal::GaveUp) => Err(None),
+            })),
+            Some(Command::SignOut(account)) => client.google.sign_out(&account),
+            Some(Command::Change { ticket, source, change }) => {
+                let result = client.google.apply(&source, &change, zone);
+                let worked = result.is_ok();
+                send(Report::Changed { ticket, id: source.id.clone(), result });
+                if worked {
+                    // Changing a series can change more than the event that was sent.
+                    jobs.push_front(Job::Fetch(source));
+                }
+            }
+            None => {
+                match jobs.pop_front() {
+                    Some(Job::List(account)) => match client.google.calendars(&account) {
+                        Ok(list) => send(Report::Calendars { account, list }),
+                        Err(problem) => {
+                            jobs.retain(|job| !job.belongs_to(&account));
+                            send(Report::Failed { id: account, problem });
+                        }
+                    },
+                    Some(Job::Fetch(source)) => {
+                        let result = client.fetch(&paths, &source, zone);
+                        let id = source.id;
+                        send(match result {
+                            Ok(Some(calendar)) => Report::Loaded { id, calendar },
+                            Ok(None) => Report::Unchanged { id },
+                            Err(problem) => Report::Failed { id, problem },
+                        });
+                    }
+                    None => {}
+                }
+                if jobs.is_empty() {
+                    send(Report::Finished);
+                }
+            }
         }
-        send(Report::Finished);
     }
+}
+
+impl Job {
+    fn belongs_to(&self, account: &str) -> bool {
+        let Job::Fetch(source) = self else { return false };
+        source.google.as_ref().is_some_and(|g| g.account == account)
+    }
+}
+
+/// Everything to look at. Each account's list of calendars comes before its calendars,
+/// so that an account that cannot be reached is asked only once.
+fn round(sources: &[Source]) -> VecDeque<Job> {
+    let mut jobs = VecDeque::new();
+    let mut accounts = Vec::new();
+    for source in sources {
+        if let Some(google) = &source.google {
+            if !accounts.contains(&&google.account) {
+                accounts.push(&google.account);
+                jobs.push_back(Job::List(google.account.clone()));
+            }
+            // People follow dozens of calendars and look at five.
+            if source.hidden {
+                continue;
+            }
+        }
+        jobs.push_back(Job::Fetch(source.clone()));
+    }
+    jobs
+}
+
+/// What every connection has in common.
+pub fn agent() -> ureq::Agent {
+    // The other provider needs a C toolchain with CMake on every system.
+    // Fails only if one is installed already, which is just as good.
+    #[allow(deprecated, reason = "deprecated for lacking post-quantum key exchange")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        // Company networks often have certificates of their own.
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .http_status_as_error(false)
+        .user_agent(concat!("nextup/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
 }
 
 pub struct Client {
     agent: ureq::Agent,
     /// What the server said identifies the version we have.
     tags: HashMap<String, (Option<String>, Option<String>)>,
+    pub google: Google,
 }
 
 impl Client {
-    pub fn new() -> Client {
-        // The other provider needs a C toolchain with CMake on every system.
-        // Fails only if one is installed already, which is just as good.
-        #[allow(deprecated, reason = "deprecated for lacking post-quantum key exchange")]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            // Company networks often have certificates of their own.
-            .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .build();
-        let agent = ureq::Agent::config_builder()
-            .tls_config(tls)
-            .timeout_global(Some(Duration::from_secs(60)))
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .http_status_as_error(false)
-            .user_agent(concat!("nextup/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        Client { agent, tags: HashMap::new() }
+    pub fn new(paths: &Paths) -> Client {
+        Client { agent: agent(), tags: HashMap::new(), google: Google::new(paths) }
     }
 
     /// `None` means nothing changed since the last fetch.
@@ -120,6 +243,9 @@ impl Client {
         source: &Source,
         zone: Tz,
     ) -> Result<Option<Calendar>, Problem> {
+        if source.google.is_some() {
+            return self.google.fetch(source, zone);
+        }
         let url = address(&source.url).ok_or(Problem::BadAddress)?;
         let mut request = self.agent.get(&url).header("Accept", "text/calendar, */*;q=0.1");
         if let Some((etag, modified)) = self.tags.get(&source.id) {
@@ -242,17 +368,20 @@ mod tests {
     }
 
     fn temporary() -> Paths {
-        // Every test gets a folder of its own through the public constructor's rules.
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = LOCK.lock().unwrap();
         let root = std::env::temp_dir().join(format!("nextup-test-{}", crate::config::new_id()));
-        // SAFETY: guarded by the lock, and nothing else in the tests reads the environment.
-        unsafe { std::env::set_var("NEXTUP_HOME", &root) };
-        Paths::new().unwrap()
+        fs::create_dir_all(root.join("cache")).unwrap();
+        Paths::at(root)
     }
 
     fn source(url: &str) -> Source {
-        Source { id: "s".into(), name: "n".into(), url: url.into(), color: 0, hidden: false }
+        Source {
+            id: "s".into(),
+            name: "n".into(),
+            url: url.into(),
+            color: 0,
+            hidden: false,
+            google: None,
+        }
     }
 
     #[test]
@@ -267,7 +396,7 @@ mod tests {
             respond("200 OK", "", "<html>Sign in</html>"),
         ]);
         let paths = temporary();
-        let mut client = Client::new();
+        let mut client = Client::new(&paths);
         let mut fetch = || client.fetch(&paths, &source(&url), Tz::UTC);
         assert_eq!(fetch().unwrap().unwrap().len(), 1);
         assert!(fetch().unwrap().is_none());
@@ -289,7 +418,8 @@ mod tests {
     fn being_offline_is_reported_as_that() {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let url = format!("http://127.0.0.1:{port}/x.ics");
-        let result = Client::new().fetch(&temporary(), &source(&url), Tz::UTC);
+        let paths = temporary();
+        let result = Client::new(&paths).fetch(&paths, &source(&url), Tz::UTC);
         assert_eq!(result.unwrap_err(), Problem::Offline);
     }
 

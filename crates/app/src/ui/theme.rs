@@ -67,6 +67,28 @@ const CALENDARS: [Color32; 8] = [
 
 pub const CALENDAR_COLORS: usize = CALENDARS.len();
 
+/// The calendar color closest to one from Google. Theirs are paler, so what counts is
+/// the hue.
+pub fn closest(rgb: [u8; 3]) -> usize {
+    let hue = |rgb: [u8; 3]| {
+        let (low, high) = (rgb[0].min(rgb[1]).min(rgb[2]), rgb[0].max(rgb[1]).max(rgb[2]));
+        let range = f32::from(high - low).max(1.0);
+        (rgb.map(|part| f32::from(part - low) / range), high - low < 24)
+    };
+    let (wanted, gray) = hue(rgb);
+    if gray {
+        return crate::store::LOCAL_COLOR;
+    }
+    let distance = |color: Color32| -> f32 {
+        let (known, _) = hue([color.r(), color.g(), color.b()]);
+        wanted.iter().zip(known).map(|(a, b)| (a - b).powi(2)).sum()
+    };
+    (0..CALENDARS.len())
+        .filter(|i| *i != crate::store::LOCAL_COLOR)
+        .min_by(|a, b| distance(CALENDARS[*a]).total_cmp(&distance(CALENDARS[*b])))
+        .unwrap_or(0)
+}
+
 impl Palette {
     pub fn of(ctx: &egui::Context) -> Palette {
         match ctx.theme() {
@@ -172,5 +194,29 @@ pub fn install(ctx: &egui::Context) {
                 style.text_styles.insert(kind, font);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closest;
+
+    #[test]
+    fn google_colors_find_their_match() {
+        // Peacock, blueberry, basil, grape, tangerine, flamingo, graphite.
+        let colors = [
+            ([0x03, 0x9b, 0xe5], 6),
+            ([0x3f, 0x51, 0xb5], 0),
+            ([0x0b, 0x80, 0x43], 1),
+            ([0x9a, 0x9c, 0xff], 2),
+            ([0xff, 0xad, 0x46], 3),
+            ([0xd8, 0x1b, 0x60], 4),
+            ([0x61, 0x61, 0x61], 5),
+            ([0x4d, 0xd0, 0xe1], 6),
+            ([0xf4, 0x51, 0x1e], 7),
+        ];
+        for (rgb, index) in colors {
+            assert_eq!(closest(rgb), index, "{rgb:x?}");
+        }
     }
 }

@@ -8,7 +8,7 @@ use nextup_core::quick::{Options, Parsed, parse};
 
 use super::header::one_row;
 use super::theme::{Palette, medium, mix, regular, semibold};
-use super::{App, button};
+use super::{App, Undo, button};
 use crate::config::{SaveTo, month_first};
 
 #[derive(Default)]
@@ -112,8 +112,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, palette: Palette, width: f32) {
     let Some(parsed) = app.entry.parsed.clone() else { return };
     let mut save = None;
     if enter {
-        let normal = app.config.save_to();
-        let other = if normal == SaveTo::Google { SaveTo::Local } else { SaveTo::Google };
+        let [normal, other] = places(app);
         save = Some(if shift { other } else { normal });
     }
     follow(app, &parsed);
@@ -128,6 +127,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, palette: Palette, width: f32) {
             submit(app, ui.ctx(), &parsed, to);
         }
     }
+}
+
+/// Where Enter puts the event, and where Shift+Enter does.
+fn places(app: &App) -> [SaveTo; 2] {
+    let normal = app.config.save_to();
+    let other = if normal == SaveTo::Local { app.config.google() } else { SaveTo::Local };
+    [normal, other]
 }
 
 /// Turns to the day being typed about, so the event can be seen in its place.
@@ -153,7 +159,6 @@ fn preview(
     field: Rect,
 ) -> Option<SaveTo> {
     let mut chosen = None;
-    let normal = app.config.save_to();
     egui::Area::new(egui::Id::unique("preview"))
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::new(field.left(), field.bottom() + 6.0))
@@ -168,16 +173,19 @@ fn preview(
                 ui.label(egui::RichText::new(describe(app, parsed)).color(palette.muted));
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    let order = match normal {
-                        SaveTo::Google => [SaveTo::Google, SaveTo::Local],
-                        SaveTo::Local => [SaveTo::Local, SaveTo::Google],
-                    };
-                    for (i, to) in order.into_iter().enumerate() {
-                        let label = match to {
-                            SaveTo::Google => app.text.add_google,
-                            SaveTo::Local => app.text.add_local,
+                    for (i, to) in places(app).into_iter().enumerate() {
+                        let label = match &to {
+                            SaveTo::Google => app.text.add_google.to_string(),
+                            SaveTo::Local => app.text.add_local.to_string(),
+                            SaveTo::Calendar(id) => match app.config.source(id) {
+                                // The main calendar goes by the owner's address.
+                                Some(c) if !c.google.as_ref().is_some_and(|g| g.primary) => {
+                                    (app.text.add_to)(&super::shorten(&c.name, 24))
+                                }
+                                _ => app.text.add_google.to_string(),
+                            },
                         };
-                        let response = button(ui, palette, label, i == 0)
+                        let response = button(ui, palette, &label, i == 0)
                             .on_hover_text(if i == 0 { "Enter" } else { "Shift+Enter" });
                         if response.clicked() {
                             chosen = Some(to);
@@ -223,13 +231,17 @@ fn submit(app: &mut App, ctx: &egui::Context, parsed: &Parsed, to: SaveTo) {
                 app.say(app.text.confirm_in_browser);
             }
         }
+        SaveTo::Calendar(source) => {
+            let typed = app.entry.text.clone();
+            app.add_event(&source, parsed, &typed);
+        }
         SaveTo::Local => {
             let Ok(before) = app.store.add_local(parsed) else {
                 // The text stays, so nothing typed is lost.
                 app.say(app.text.could_not_save);
                 return;
             };
-            app.offer_undo(app.text.saved, before);
+            app.offer_undo(app.text.saved, Undo::File(before));
         }
     }
     app.entry.clear();

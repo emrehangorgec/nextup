@@ -6,6 +6,7 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, 
 use eframe::egui::{
     self, Align2, CornerRadius, CursorIcon, Id, Painter, Rect, Sense, Stroke, Ui, pos2, vec2,
 };
+use nextup_core::edit::{Edit, Span};
 use nextup_core::layout::columns;
 
 use super::details::Selected;
@@ -255,6 +256,7 @@ fn hours(
 
     pick_time(app, ui, palette, days, grid, area, top);
 
+    let mut moving = None;
     for (i, day) in days.iter().enumerate() {
         let (left, right) = grid.column(i);
         let midnight = nextup_core::tz::to_utc(&app.zone, day.and_time(NaiveTime::MIN));
@@ -291,13 +293,15 @@ fn hours(
                 pos2(x + width - 1.5, y_of(span.1 as f32) - 1.0),
             );
             let id = Id::unique(("event", &item.source, &item.event.uid, item.event.start, i));
-            let response =
-                ui.interact(rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let sense = if app.can_drag(item) { Sense::click_and_drag() } else { Sense::click() };
+            let response = ui.interact(rect, id, sense).on_hover_cursor(CursorIcon::PointingHand);
             response.widget_info(|| {
                 let label = format!("{} {}", app.clock(item.event.start), app.title(&item.event));
                 egui::WidgetInfo::labeled(egui::Role::Button, true, label)
             });
-            let past = item.event.end <= now;
+            let drag = drag(app, ui, days, grid, top, &response, item);
+            let past = item.event.end <= now || drag.is_some();
+            moving = moving.or(drag);
             block(app, ui.painter(), palette, item, rect, response.hovered(), past);
             if response.clicked() {
                 app.selected = Some(Selected::new((*item).clone(), rect));
@@ -317,6 +321,29 @@ fn hours(
         }
     }
 
+    if let Some((item, span, dropped)) = moving {
+        // Midnight belongs to the day that ends with it.
+        let last = |at: NaiveDateTime| {
+            if at.date() > span.start.date() { 24.0 * 60.0 } else { minutes(at.time()) }
+        };
+        if let Some(i) = days.iter().position(|d| *d == span.start.date()) {
+            let (left, right) = grid.column(i);
+            let from = minutes(span.start.time());
+            let rect = Rect::from_min_max(
+                pos2(left + 2.0, y_of(from) + 1.0),
+                pos2(right - 3.0, y_of(last(span.end).max(from + 20.0)) - 1.0),
+            );
+            let times = format!("{} – {}", span.start.format("%H:%M"), span.end.format("%H:%M"));
+            entry::ghost(ui.painter(), palette, rect, &times);
+        }
+        if dropped && span != Span::of(&item.event, app.zone) {
+            let edit = Edit { time: Some(span), ..Edit::default() };
+            let start = Span::of(&item.event, app.zone).start;
+            let said = if span.start == start { app.text.changed } else { app.text.moved };
+            app.change_event(&item, edit, false, said);
+        }
+    }
+
     if let Some(i) = today {
         let (left, right) = grid.column(i);
         let painter = ui.painter();
@@ -330,6 +357,60 @@ fn hours(
             palette.accent,
         );
     }
+}
+
+/// Dragging an event moves it, dragging its lower edge changes how long it is. Returns
+/// the event, its new time and whether it was let go there.
+fn drag(
+    app: &mut App,
+    ui: &Ui,
+    days: &[NaiveDate],
+    grid: &Grid,
+    top: f32,
+    response: &egui::Response,
+    item: &Item,
+) -> Option<(Item, Span, bool)> {
+    const EDGE: f32 = 7.0;
+    #[derive(Clone, Copy, Default)]
+    struct Grab {
+        day: i64,
+        y: f32,
+        resize: bool,
+    }
+    if !response.sense.senses_drag() {
+        return None;
+    }
+    let edge = |y: f32| response.rect.height() > 3.0 * EDGE && y > response.rect.bottom() - EDGE;
+    let day =
+        |x: f32| (((x - grid.left) / grid.width).floor() as i64).clamp(0, days.len() as i64 - 1);
+    if response.hover_pos().is_some_and(|p| edge(p.y)) {
+        ui.set_cursor_icon(CursorIcon::ResizeVertical);
+    }
+    let id = response.id.with("grab");
+    if response.drag_started()
+        && let Some(from) = ui.input(|i| i.pointer.press_origin())
+    {
+        let grab = Grab { day: day(from.x), y: from.y - top, resize: edge(from.y) };
+        ui.data_mut(|d| d.insert_temp(id, grab));
+        app.selected = None;
+    }
+    let grab = ui.data(|d| d.get_temp::<Grab>(id))?;
+    let pointer = response.interact_pointer_pos()?;
+    let quarters = ((pointer.y - top - grab.y) / HOUR * 4.0).round() as i64;
+    let by = Duration::minutes(quarters * 15);
+    let was = Span::of(&item.event, app.zone);
+    let span = if grab.resize {
+        ui.set_cursor_icon(CursorIcon::ResizeVertical);
+        Span { end: (was.end + by).max(was.start + Duration::minutes(15)), ..was }
+    } else {
+        ui.set_cursor_icon(CursorIcon::Grabbing);
+        was.moved(by + Duration::days(day(pointer.x) - grab.day))
+    };
+    let dropped = response.drag_stopped();
+    if dropped {
+        ui.data_mut(|d| d.remove_temp::<Grab>(id));
+    }
+    Some((item.clone(), span, dropped))
 }
 
 fn end_of(item: &Item) -> DateTime<Utc> {
