@@ -172,6 +172,11 @@ fn look(app: &App, ui: &mut Ui, palette: Palette, item: &Item, asking: bool) -> 
         });
         return action;
     }
+    let removable = item.source == LOCAL || remote.is_some_and(|r| r.removable);
+    let link = remote.filter(|r| !r.link.is_empty());
+    if !app.can_edit(item) && !removable && link.is_none() {
+        return action;
+    }
     ui.horizontal_wrapped(|ui| {
         if app.can_edit(item) && button(ui, palette, app.text.edit, false).clicked() {
             let was = write_time(&Span::of(event, app.zone), app.today(), app.lang);
@@ -183,12 +188,11 @@ fn look(app: &App, ui: &mut Ui, palette: Palette, item: &Item, asking: bool) -> 
                 fresh: true,
             })));
         }
-        let removable = item.source == LOCAL || remote.is_some_and(|r| r.removable);
         if removable && button(ui, palette, app.text.delete, false).clicked() {
             let simple = !repeats && !remote.is_some_and(|r| r.guests);
             action = Some(if simple { Action::Delete(false) } else { Action::Mode(Mode::Delete) });
         }
-        if let Some(remote) = remote.filter(|r| !r.link.is_empty()) {
+        if let Some(remote) = link {
             let label = RichText::new(app.text.open_in_google).size(12.0).color(palette.muted);
             let link = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
             if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

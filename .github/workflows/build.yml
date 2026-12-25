@@ -1,9 +1,15 @@
-# Builds the downloads. Runs for version tags, which also makes a draft release, and by hand.
+# Builds the downloads. Run it by hand, and tick the box to publish them as a release.
+# A version tag makes a release too.
 name: Build
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -92,7 +98,7 @@ jobs:
       - run: cargo test --profile ci --locked
       - run: cargo build --locked --release
       # Minutes on this machine are expensive, so Intel is only built for releases.
-      - if: startsWith(github.ref, 'refs/tags/')
+      - if: startsWith(github.ref, 'refs/tags/') || inputs.release
         run: cargo build --locked --release --target x86_64-apple-darwin
       - name: Package
         run: |
@@ -129,17 +135,23 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || inputs.release
     needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: "{linux,windows,macos}"
           merge-multiple: true
           path: out
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --generate-notes out/*
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # What is written under this version in the list of changes.
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "v$version" --target "$GITHUB_SHA" --title "nextup $version" --notes-file notes.md out/*

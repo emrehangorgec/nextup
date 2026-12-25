@@ -7,7 +7,7 @@
 **Google Calendar has no desktop app. This is one.**<br>
 Fast, native, open source. One small program, no browser inside.
 
-<img src="docs/demo.gif" width="860" alt="Typing &quot;lunch with Sam tomorrow 12:30 at Luigi's&quot; and watching it land in the week">
+<img src="docs/demo.gif" width="860" alt="Typing &quot;lunch with Sam tomorrow 12:30 at Luigi's&quot; watching it land in the week, and dragging it to Saturday">
 
 </div>
 
