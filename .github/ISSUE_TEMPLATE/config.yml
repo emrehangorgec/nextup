@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Google shows a warning, or does not let me sign in
+    url: https://github.com/emrehangorgec/nextup#connect-your-calendar
+    about: Google has not reviewed nextup yet. Here is how to continue, and how to connect without signing in.

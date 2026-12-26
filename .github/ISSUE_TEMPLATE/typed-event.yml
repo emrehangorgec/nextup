@@ -1,0 +1,32 @@
+name: A typed event was misread
+description: You typed an event and nextup understood something else
+labels: [bug]
+body:
+  - type: input
+    id: typed
+    attributes:
+      label: What did you type?
+      description: Change names and places if they are private.
+      placeholder: lunch with Sam tomorrow 12:30 at Luigi's
+    validations:
+      required: true
+  - type: input
+    id: got
+    attributes:
+      label: What did nextup make of it?
+      placeholder: tomorrow, 00:30 – 01:30
+    validations:
+      required: true
+  - type: input
+    id: wanted
+    attributes:
+      label: What should it be?
+      placeholder: tomorrow, 12:30 – 13:30, at Luigi's
+    validations:
+      required: true
+  - type: input
+    id: day
+    attributes:
+      label: On which day and at what time did you type it?
+      description: Words like "friday" depend on it.
+      placeholder: Thursday 24 December, 10:20

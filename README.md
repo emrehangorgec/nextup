@@ -28,7 +28,7 @@ Fast, native, open source. One small program, no browser inside.
 
 ## Install
 
-This is the first version. If something does not work, please [open an issue](https://github.com/emrehangorgec/nextup/issues).
+This is the first version. If something does not work, please [tell us](https://github.com/emrehangorgec/nextup/issues/new/choose).
 
 Downloads are on the [releases page](https://github.com/emrehangorgec/nextup/releases).
 
@@ -43,6 +43,8 @@ Or build it with [Rust](https://rustup.rs):
 ```sh
 cargo install --locked --git https://github.com/emrehangorgec/nextup nextup
 ```
+
+A nextup you build yourself cannot sign in with Google until you [bring your own key](CONTRIBUTING.md#sign-in-with-google-in-your-own-build). Everything else works.
 
 Want to look around first? `nextup --demo` opens a made-up week.
 
@@ -124,22 +126,7 @@ $ nextup add "coffee with Deniz friday 4pm" --local
 
 ## Contributing
 
-`crates/core` is the calendar itself: reading iCal files, repeats, time zones, understanding typed events. It never touches the network, the disk or the clock, so everything in it is easy to test. `crates/app` is the window, the tray and the command line, built with [egui](https://github.com/emilk/egui).
-
-```sh
-cargo run -- --demo
-cargo test
-```
-
-Google does not allow the keys for signing in to be part of open source code, so a nextup you build yourself has no **Connect Google Calendar** button until you bring your own. Create a project in the [Google Cloud console](https://console.cloud.google.com), enable the Google Calendar API, create an OAuth client of the type *Desktop app*, and save its JSON file as `google-client.json` in nextup's folder:
-
-| | |
-|---|---|
-| Linux | `~/.config/nextup` |
-| macOS | `~/Library/Application Support/nextup` |
-| Windows | `%APPDATA%\nextup\config` |
-
-A good first contribution: teach quick add your language. It lives in [`quick.rs`](crates/core/src/quick.rs) and [`lang.rs`](crates/core/src/lang.rs), and the tests show what is expected.
+Bugs, ideas, code and new languages are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) shows how to run nextup from its source, how the code is laid out, and how to teach it your language.
 
 ## License
 

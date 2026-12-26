@@ -1,0 +1,58 @@
+name: Something does not work
+description: nextup crashed, showed something wrong, or did nothing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for telling us. Issues are public, so please **leave out your calendar's secret address** and hide anything private in pictures.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get? A picture helps.
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: Your system
+      options:
+        - macOS (Apple silicon)
+        - macOS (Intel)
+        - Windows
+        - Linux (GNOME)
+        - Linux (KDE)
+        - Linux (something else)
+    validations:
+      required: true
+  - type: input
+    id: system-version
+    attributes:
+      label: Its version
+      placeholder: macOS 26.1, Windows 11, Ubuntu 26.04 on Wayland
+  - type: dropdown
+    id: calendar
+    attributes:
+      label: How is your calendar connected?
+      options:
+        - Signed in with Google
+        - By its iCal address
+        - Not connected yet
+        - This is about connecting it
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: nextup's version
+      description: The number of the release you downloaded, or what `nextup --version` prints.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What the terminal says
+      description: Only if you know how. Start nextup from a terminal and paste what it prints.
+      render: text
