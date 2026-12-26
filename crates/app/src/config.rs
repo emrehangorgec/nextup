@@ -274,7 +274,7 @@ impl Paths {
         self.data.join("google.json")
     }
 
-    /// For people who build nextup themselves. See the README.
+    /// For people who build nextup themselves. See CONTRIBUTING.md.
     pub fn google_client(&self) -> PathBuf {
         self.config.join("google-client.json")
     }
